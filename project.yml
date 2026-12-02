@@ -9,9 +9,15 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.9"
     GENERATE_INFOPLIST_FILE: YES
-    CODE_SIGNING_ALLOWED: "NO"
-    CODE_SIGNING_REQUIRED: "NO"
-    CODE_SIGN_IDENTITY: ""
+  configs:
+    Debug:
+      CODE_SIGNING_ALLOWED: "YES"
+      CODE_SIGNING_REQUIRED: "YES"
+      CODE_SIGN_IDENTITY: "-"
+    Release:
+      CODE_SIGNING_ALLOWED: "NO"
+      CODE_SIGNING_REQUIRED: "NO"
+      CODE_SIGN_IDENTITY: ""
 targets:
   HabitCalendar:
     type: application
