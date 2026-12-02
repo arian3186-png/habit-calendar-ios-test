@@ -13,8 +13,6 @@ jobs:
   build:
     runs-on: macos-15-intel
     timeout-minutes: 20
-    permissions:
-      contents: write
 
     steps:
       - name: Checkout repository
@@ -76,21 +74,3 @@ jobs:
         with:
           name: HabitCalendar-ipa
           path: HabitCalendar_unsigned.ipa
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          APP_VERSION=$(python3 -c "import re; m=re.search(r'MARKETING_VERSION:\s*\"?([^\s\"]+)\"?', open('project.yml').read()); print(m.group(1) if m else '1.1.0')")
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest HabitCalendar_unsigned.ipa --clobber
-            gh release edit latest \
-              --title "HabitCalendar v${APP_VERSION} (Latest)" \
-              --notes "Latest unsigned iOS IPA build (v${APP_VERSION}) from commit ${SHORT_SHA}"
-          else
-            gh release create latest HabitCalendar_unsigned.ipa \
-              --target "${GITHUB_REF_NAME}" \
-              --title "HabitCalendar v${APP_VERSION} (Latest)" \
-              --notes "Latest unsigned iOS IPA build (v${APP_VERSION}) from commit ${SHORT_SHA}"
-          fi

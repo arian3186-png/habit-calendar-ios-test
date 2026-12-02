@@ -24,4 +24,4 @@ Clean MVVM + feature-first структура:
 Проект собирается через **XcodeGen** (`project.yml`) и **GitHub Actions** (`.github/workflows/build-ipa.yml`):
 1. Генерация иконки `AppIcon.png` (`scripts/ensure_app_icon.py`).
 2. Прогон всех юнит-тестов на iOS Simulator (`xcodebuild test`).
-3. Сборка неподписанного `HabitCalendar_unsigned.ipa` и публикация в GitHub Releases (`latest`).
+3. Сборка неподписанного `HabitCalendar_unsigned.ipa` и загрузка артефакта `HabitCalendar-ipa` в GitHub Actions.
