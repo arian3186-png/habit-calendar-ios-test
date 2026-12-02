@@ -5,9 +5,16 @@ import SwiftUI
 struct ArchivedHabitsView: View {
     @State private var viewModel: SettingsViewModel
     @State private var habitPendingDeletion: Habit?
+    private let presentsStatusAlert: Bool
+
+    init(viewModel: SettingsViewModel) {
+        _viewModel = State(initialValue: viewModel)
+        self.presentsStatusAlert = false
+    }
 
     init(container: AppContainer) {
         _viewModel = State(initialValue: SettingsViewModel(container: container))
+        self.presentsStatusAlert = true
     }
 
     var body: some View {
@@ -21,7 +28,7 @@ struct ArchivedHabitsView: View {
         .navigationTitle("Архив")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: viewModel.container.dataRevision) {
-            await viewModel.load()
+            await viewModel.syncIfNeeded()
         }
         .confirmationDialog(
             "Удалить привычку навсегда?",
@@ -51,7 +58,7 @@ struct ArchivedHabitsView: View {
         .alert(
             viewModel.statusAlertTitle ?? "",
             isPresented: Binding(
-                get: { viewModel.statusAlertTitle != nil },
+                get: { presentsStatusAlert && viewModel.statusAlertTitle != nil },
                 set: { isPresented in
                     if !isPresented {
                         viewModel.clearStatusAlert()
@@ -110,11 +117,19 @@ struct ArchivedHabitsView: View {
 
 /// Строка архивной привычки с цветовым значком палитры, расписанием и кнопкой восстановления.
 private struct ArchivedHabitRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var badgeSize: CGFloat = 42
+
     let habit: Habit
     let onRestore: () -> Void
 
     private var palette: HabitPalette {
-        HabitPalette.resolve(habit.theme)
+        HabitPalette.resolve(habit.theme, colorScheme: colorScheme)
+    }
+
+    private var resolvedBadgeSize: CGFloat {
+        min(max(badgeSize, 38), 56)
     }
 
     private var trimmedEmoji: String {
@@ -133,49 +148,67 @@ private struct ArchivedHabitRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            paletteBadge
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 12) {
+                        paletteBadge
+                        habitInfo
+                    }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(habit.title)
-                    .font(.system(size: 16, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-
-                Text(scheduleSubtitle)
-                    .font(.system(size: 13, weight: .regular, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    restoreButton
+                }
+            } else {
+                HStack(spacing: 12) {
+                    paletteBadge
+                    habitInfo
+                    Spacer(minLength: 8)
+                    restoreButton
+                }
             }
-
-            Spacer(minLength: 8)
-
-            Button("Восстановить", action: onRestore)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
-                .controlSize(.small)
         }
         .padding(.vertical, 4)
+    }
+
+    private var habitInfo: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(habit.title)
+                .font(.system(.headline, design: .rounded))
+                .foregroundStyle(.primary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+
+            Text(scheduleSubtitle)
+                .font(.system(.footnote, design: .rounded))
+                .foregroundStyle(.secondary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+        }
+    }
+
+    private var restoreButton: some View {
+        Button("Восстановить", action: onRestore)
+            .font(.system(.footnote, design: .rounded, weight: .semibold))
+            .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
+            .controlSize(.small)
     }
 
     private var paletteBadge: some View {
         ZStack(alignment: .bottomTrailing) {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(palette.cardBackground)
-                .frame(width: 42, height: 42)
+                .frame(width: resolvedBadgeSize, height: resolvedBadgeSize)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
+                        .strokeBorder(palette.accent.opacity(colorScheme == .dark ? 0.5 : 0.35), lineWidth: 1)
                 )
                 .overlay {
                     if trimmedEmoji.isEmpty {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.headline)
                             .foregroundStyle(palette.accent)
                     } else {
                         Text(trimmedEmoji)
-                            .font(.system(size: 20))
+                            .font(.title3)
                     }
                 }
 

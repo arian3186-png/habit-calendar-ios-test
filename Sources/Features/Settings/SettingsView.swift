@@ -19,6 +19,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                storageFallbackSection
+                appearanceSection
                 notificationsSection
                 habitsAndArchiveSection
                 backupSection
@@ -65,11 +67,28 @@ struct SettingsView: View {
             switch result {
             case .success(let url):
                 Task {
-                    await viewModel.importBackup(from: url)
+                    await viewModel.prepareImport(from: url)
                 }
             case .failure(let error):
                 viewModel.handleImportError(error)
             }
+        }
+        .confirmationDialog(
+            "Восстановить резервную копию?",
+            isPresented: $viewModel.isShowingImportConfirmation,
+            titleVisibility: .visible,
+            presenting: viewModel.pendingImport
+        ) { _ in
+            Button("Заменить данные", role: .destructive) {
+                Task {
+                    await viewModel.confirmPendingImport()
+                }
+            }
+            Button("Отмена", role: .cancel) {
+                viewModel.cancelPendingImport()
+            }
+        } message: { pending in
+            Text("Будет восстановлено привычек: \(pending.habitsCount), отметок: \(pending.entriesCount). Все текущие данные будут заменены.")
         }
         .alert(
             viewModel.statusAlertTitle ?? "",
@@ -91,17 +110,58 @@ struct SettingsView: View {
             }
         }
         .task(id: viewModel.container.dataRevision) {
-            await viewModel.load()
+            await viewModel.syncIfNeeded()
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             Task {
-                await viewModel.load()
+                await viewModel.refreshNotificationStatus()
             }
         }
     }
 
     // MARK: - Sections
+
+    @ViewBuilder
+    private var storageFallbackSection: some View {
+        if viewModel.container.isUsingInMemoryFallback {
+            Section {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Временное хранилище")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+
+                        Text(
+                            viewModel.container.storageFallbackMessage
+                                ?? "Не удалось открыть локальную базу данных. Изменения могут не сохраниться после перезапуска приложения."
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section("Оформление") {
+            Picker("Тема", selection: $viewModel.appearanceMode) {
+                ForEach(AppAppearanceMode.allCases) { mode in
+                    Text(mode.title)
+                        .tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
 
     private var notificationsSection: some View {
         Section {
@@ -145,7 +205,7 @@ struct SettingsView: View {
             }
 
             NavigationLink {
-                ArchivedHabitsView(container: viewModel.container)
+                ArchivedHabitsView(viewModel: viewModel)
             } label: {
                 LabeledContent {
                     Text("\(viewModel.archivedCount)")
@@ -204,7 +264,7 @@ struct SettingsView: View {
             }
 
             LabeledContent("Версия") {
-                Text(appVersionText)
+                Text(viewModel.appVersionText)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
@@ -244,25 +304,6 @@ struct SettingsView: View {
         case .notDetermined:
             return .secondary
         }
-    }
-
-    private var appVersionText: String {
-        let info = Bundle.main.infoDictionary
-        let marketingVersion = (info?["CFBundleShortVersionString"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let buildNumber = (info?["CFBundleVersion"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let version: String
-        if let marketingVersion, !marketingVersion.isEmpty {
-            version = marketingVersion
-        } else {
-            version = "1.0.0"
-        }
-        if let buildNumber, !buildNumber.isEmpty {
-            return "\(version) (\(buildNumber))"
-        }
-        return version
     }
 
     private func openSystemSettings() {

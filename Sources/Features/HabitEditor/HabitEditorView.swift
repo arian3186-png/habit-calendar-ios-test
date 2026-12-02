@@ -4,12 +4,21 @@ import UIKit
 /// Модальный экран создания и редактирования привычки.
 @MainActor
 struct HabitEditorView: View {
+    private enum FocusField: Hashable {
+        case title
+        case customEmoji
+        case target
+        case unit
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var viewModel: HabitEditorViewModel
     @State private var showDeleteConfirmation = false
-    @FocusState private var isTargetFocused: Bool
+    @FocusState private var focusedField: FocusField?
 
     private let onDismissParentAfterDeleteOrArchive: (() -> Void)?
 
@@ -23,7 +32,7 @@ struct HabitEditorView: View {
     }
 
     private var palette: HabitPalette {
-        HabitPalette.resolve(viewModel.theme)
+        HabitPalette.resolve(viewModel.theme, colorScheme: colorScheme)
     }
 
     private var reminderBinding: Binding<Bool> {
@@ -104,7 +113,7 @@ struct HabitEditorView: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Сохранить") {
-                        isTargetFocused = false
+                        focusedField = nil
                         Task {
                             if await viewModel.save() {
                                 dismiss()
@@ -118,7 +127,7 @@ struct HabitEditorView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Готово") {
-                        isTargetFocused = false
+                        focusedField = nil
                     }
                 }
             }
@@ -148,6 +157,15 @@ struct HabitEditorView: View {
                 Text("Привычка и вся её история отметок будут удалены без возможности восстановления.")
             }
         }
+        .task {
+            await viewModel.refreshNotificationStatus()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task {
+                await viewModel.refreshNotificationStatus()
+            }
+        }
     }
 
     // MARK: - Sections
@@ -156,7 +174,7 @@ struct HabitEditorView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 ForEach(StarterTemplates.quickTemplates) { template in
-                    let templatePalette = HabitPalette.resolve(template.theme)
+                    let templatePalette = HabitPalette.resolve(template.theme, colorScheme: colorScheme)
                     let isMatched = viewModel.title == template.title && viewModel.emoji == template.emoji
 
                     Button {
@@ -208,6 +226,7 @@ struct HabitEditorView: View {
     private var titleAndEmojiSection: some View {
         TextField("Например: Зарядка", text: $viewModel.title)
             .font(.system(.body, design: .rounded))
+            .focused($focusedField, equals: .title)
             .submitLabel(.done)
 
         ScrollView(.horizontal, showsIndicators: false) {
@@ -223,7 +242,7 @@ struct HabitEditorView: View {
                             .frame(width: 40, height: 40)
                             .background(
                                 Circle()
-                                    .fill(isSelected ? palette.cardBackground : Color(.secondarySystemBackground))
+                                    .fill(isSelected ? palette.cardBackground : Color(.tertiarySystemFill))
                             )
                             .overlay(
                                 Circle()
@@ -246,16 +265,24 @@ struct HabitEditorView: View {
 
             TextField("✨", text: $viewModel.emoji)
                 .font(.system(size: 20))
+                .focused($focusedField, equals: .customEmoji)
                 .multilineTextAlignment(.center)
                 .frame(width: 52, height: 34)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(palette.cardBackground)
                 )
-                .onChange(of: viewModel.emoji) { _, newValue in
-                    let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.count > 1, let latest = trimmed.last {
-                        viewModel.emoji = String(latest)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(
+                            palette.accent.opacity(colorScheme == .dark ? 0.35 : 0.2),
+                            lineWidth: 1
+                        )
+                )
+                .onChange(of: viewModel.emoji) { oldValue, newValue in
+                    let sanitized = HabitEditorViewModel.sanitizeEmojiInput(newValue, fallback: oldValue)
+                    if sanitized != newValue {
+                        viewModel.emoji = sanitized
                     }
                 }
         }
@@ -264,7 +291,7 @@ struct HabitEditorView: View {
     private var colorPaletteSection: some View {
         HStack(spacing: 0) {
             ForEach(HabitThemeToken.allCases) { token in
-                let tokenPalette = HabitPalette.resolve(token)
+                let tokenPalette = HabitPalette.resolve(token, colorScheme: colorScheme)
                 let isSelected = viewModel.theme == token
 
                 Button {
@@ -285,7 +312,7 @@ struct HabitEditorView: View {
                         if isSelected {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(tokenPalette.accentContrastForeground)
                         }
                     }
                     .frame(width: 44, height: 44)
@@ -317,7 +344,7 @@ struct HabitEditorView: View {
 
                 TextField("8", value: $viewModel.counterTarget, format: .number)
                     .keyboardType(.numberPad)
-                    .focused($isTargetFocused)
+                    .focused($focusedField, equals: .target)
                     .multilineTextAlignment(.trailing)
                     .font(.system(.body, design: .rounded).monospacedDigit())
                     .frame(width: 58)
@@ -325,7 +352,7 @@ struct HabitEditorView: View {
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color(.secondarySystemBackground))
+                            .fill(Color(.tertiarySystemFill))
                     )
                     .onChange(of: viewModel.counterTarget) { _, newValue in
                         let clamped = min(999, max(1, newValue))
@@ -346,6 +373,7 @@ struct HabitEditorView: View {
 
                 TextField("раз, стр, мин", text: $viewModel.counterUnit)
                     .font(.system(.body, design: .rounded))
+                    .focused($focusedField, equals: .unit)
                     .multilineTextAlignment(.trailing)
                     .foregroundStyle(.secondary)
                     .submitLabel(.done)
@@ -355,7 +383,7 @@ struct HabitEditorView: View {
 
     @ViewBuilder
     private var reminderSection: some View {
-        Toggle("Ежедневное напоминание", isOn: reminderBinding)
+        Toggle(viewModel.reminderToggleTitle, isOn: reminderBinding)
             .font(.system(.body, design: .rounded))
 
         if viewModel.reminderEnabled {
@@ -366,11 +394,27 @@ struct HabitEditorView: View {
             )
             .font(.system(.body, design: .rounded))
         }
+
+        if viewModel.notificationAuthStatus == .denied {
+            HStack(spacing: 10) {
+                Label("Уведомления отключены в iOS", systemImage: "bell.slash")
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(.orange)
+
+                Spacer()
+
+                Button("Настройки") {
+                    openSystemSettings()
+                }
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+            }
+        }
     }
 
     @ViewBuilder
     private var editActionsSection: some View {
         Button {
+            focusedField = nil
             Task {
                 if await viewModel.toggleArchive() {
                     if viewModel.isArchived {

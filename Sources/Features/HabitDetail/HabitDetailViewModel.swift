@@ -1,10 +1,13 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// ViewModel детального экрана привычки: месячный календарь, статистика серий и отметка выполнения.
 @Observable
 @MainActor
 final class HabitDetailViewModel {
+    private static let maxCounterValue = 9999
+
     let habitID: UUID
     let container: AppContainer
 
@@ -14,10 +17,15 @@ final class HabitDetailViewModel {
     private(set) var monthSummary: HabitMonthSummary?
     private(set) var streakSummary: HabitStreakSummary?
     private(set) var todayValue: Int = 0
+    private(set) var selectedDayValue: Int = 0
     private(set) var hasLoaded: Bool = false
 
     var selectedDayForCounter: DayKey?
     var errorMessage: String?
+
+    private var lastLoadedRevision: Int = -1
+    private var lastLoadedDay: DayKey?
+    private var cachedEntriesByDay: [DayKey: Int] = [:]
 
     init(habitID: UUID, container: AppContainer) {
         self.habitID = habitID
@@ -33,12 +41,52 @@ final class HabitDetailViewModel {
     }
 
     var palette: HabitPalette {
-        HabitPalette.resolve(habit?.theme ?? .amber)
+        palette(for: .light)
+    }
+
+    func palette(for colorScheme: ColorScheme) -> HabitPalette {
+        HabitPalette.resolve(habit?.theme ?? .amber, colorScheme: colorScheme)
     }
 
     var canGoNextMonth: Bool {
         let today = container.todayDayKey
         return monthSerial(year: displayedYear, month: displayedMonth) < monthSerial(year: today.year, month: today.month)
+    }
+
+    var activeSelectedDay: DayKey {
+        min(selectedDayForCounter ?? container.todayDayKey, container.todayDayKey)
+    }
+
+    var selectedDayHeaderText: String {
+        HabitFormatting.dayHeaderLabel(
+            for: activeSelectedDay,
+            today: container.todayDayKey,
+            calendarEngine: container.calendarEngine
+        )
+    }
+
+    var selectedDayCounterText: String? {
+        guard let habit else { return nil }
+        return HabitFormatting.counterProgressText(value: selectedDayValue, goalType: habit.goalType)
+    }
+
+    var isSelectedDayToday: Bool {
+        activeSelectedDay == container.todayDayKey
+    }
+
+    var isSelectedDayCompleted: Bool {
+        habit?.goalType.isCompleted(value: selectedDayValue) ?? false
+    }
+
+    var quickCounterIncrements: [Int] {
+        guard case .counter(let target, _) = habit?.goalType else { return [1] }
+        if target >= 20 {
+            return [1, 5, 10]
+        } else if target >= 6 {
+            return [1, 5]
+        } else {
+            return [1]
+        }
     }
 
     var todayCounterText: String? {
@@ -56,25 +104,53 @@ final class HabitDetailViewModel {
         }
     }
 
+    /// Повторно загружает данные только при изменении ревизии хранилища или наступлении нового календарного дня.
+    func syncIfNeeded() {
+        guard container.dataRevision != lastLoadedRevision || container.todayDayKey != lastLoadedDay else {
+            return
+        }
+        load()
+    }
+
     /// Загружает привычку и пересчитывает статистику за отображаемый месяц и серии.
     func load() {
         do {
             errorMessage = nil
-            let habits = try container.repository.fetchHabits(includeArchived: true)
-            guard let loadedHabit = habits.first(where: { $0.id == habitID }) else {
+            let today = container.todayDayKey
+            guard let loadedHabit = try container.repository.fetchHabit(id: habitID) else {
                 habit = nil
                 monthSummary = nil
                 streakSummary = nil
                 todayValue = 0
+                selectedDayValue = 0
+                cachedEntriesByDay = [:]
+                lastLoadedRevision = container.dataRevision
+                lastLoadedDay = today
                 hasLoaded = true
                 return
             }
 
             let entriesByDay = try fetchEntriesByDay()
-            let today = container.todayDayKey
+            cachedEntriesByDay = entriesByDay
+
+            if let previousDay = lastLoadedDay, previousDay != today {
+                if displayedYear == previousDay.year && displayedMonth == previousDay.month {
+                    displayedYear = today.year
+                    displayedMonth = today.month
+                }
+                if selectedDayForCounter == previousDay {
+                    selectedDayForCounter = today
+                }
+            }
+            if let selected = selectedDayForCounter, selected > today {
+                selectedDayForCounter = today
+            } else if selectedDayForCounter == nil {
+                selectedDayForCounter = today
+            }
 
             habit = loadedHabit
             todayValue = entriesByDay[today] ?? 0
+            selectedDayValue = entriesByDay[activeSelectedDay] ?? 0
             monthSummary = container.progressCalculator.monthSummary(
                 habit: loadedHabit,
                 year: displayedYear,
@@ -87,6 +163,8 @@ final class HabitDetailViewModel {
                 entriesByDay: entriesByDay,
                 referenceDay: today
             )
+            lastLoadedRevision = container.dataRevision
+            lastLoadedDay = today
             hasLoaded = true
         } catch {
             errorMessage = error.localizedDescription
@@ -120,7 +198,58 @@ final class HabitDetailViewModel {
         load()
     }
 
-    /// Переключает отметку дня (для бинарной цели) или увеличивает счётчик с циклическим сбросом после достижения цели.
+    /// Выбирает прошедший или сегодняшний день для редактирования счётчика.
+    func selectDay(_ dayKey: DayKey) {
+        let today = container.todayDayKey
+        guard dayKey <= today else { return }
+
+        selectedDayForCounter = dayKey
+        if hasLoaded && lastLoadedRevision == container.dataRevision {
+            selectedDayValue = cachedEntriesByDay[dayKey] ?? 0
+        } else if let entriesByDay = try? fetchEntriesByDay() {
+            cachedEntriesByDay = entriesByDay
+            selectedDayValue = entriesByDay[dayKey] ?? 0
+        } else {
+            selectedDayValue = 0
+        }
+        container.haptics.selectionChanged()
+    }
+
+    /// Возвращает выбор редактируемого дня на сегодня.
+    func selectToday() {
+        let today = container.todayDayKey
+        selectDay(today)
+        if displayedYear != today.year || displayedMonth != today.month {
+            displayedYear = today.year
+            displayedMonth = today.month
+            load()
+        }
+    }
+
+    /// Обрабатывает нажатие по дню в месячной сетке календаря.
+    func handleDayTap(_ dayKey: DayKey) {
+        let today = container.todayDayKey
+        guard dayKey <= today else { return }
+
+        do {
+            errorMessage = nil
+            guard let currentHabit = try resolveCurrentHabit() else { return }
+            switch currentHabit.goalType {
+            case .binary:
+                toggleOrIncrement(dayKey: dayKey)
+            case .counter:
+                if selectedDayForCounter != dayKey {
+                    selectDay(dayKey)
+                } else {
+                    adjustSelectedDay(delta: 1)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Переключает отметку дня (для бинарной цели) или увеличивает счётчик на 1 без сброса в 0.
     func toggleOrIncrement(dayKey: DayKey) {
         let today = container.todayDayKey
         guard dayKey <= today else { return }
@@ -135,9 +264,17 @@ final class HabitDetailViewModel {
             switch currentHabit.goalType {
             case .binary:
                 newValue = currentHabit.goalType.isCompleted(value: currentValue) ? 0 : 1
-            case .counter(let target, _):
-                let safeTarget = max(1, target)
-                newValue = currentValue >= safeTarget ? 0 : currentValue + 1
+            case .counter:
+                selectedDayForCounter = dayKey
+                newValue = min(Self.maxCounterValue, currentValue + 1)
+            }
+
+            guard newValue != currentValue else {
+                selectedDayValue = currentValue
+                if habit == nil || monthSummary == nil {
+                    load()
+                }
+                return
             }
 
             try persistEntryUpdate(
@@ -151,40 +288,50 @@ final class HabitDetailViewModel {
         }
     }
 
-    /// Изменяет значение за сегодняшний день на заданную дельту с учётом типа цели и нижней границы 0.
+    /// Изменяет значение за выбранный день на заданную дельту с ограничением в пределах 0...9999.
+    func adjustSelectedDay(delta: Int) {
+        guard delta != 0 else { return }
+        let targetDay = activeSelectedDay
+        updateEntry(for: targetDay) { currentHabit, currentValue in
+            switch currentHabit.goalType {
+            case .binary:
+                return delta > 0 ? 1 : 0
+            case .counter:
+                return min(Self.maxCounterValue, max(0, currentValue + delta))
+            }
+        }
+    }
+
+    /// Отмечает выбранный день как выполненный (доводит счётчик до цели или ставит 1 для бинарной цели).
+    func completeSelectedDay() {
+        let targetDay = activeSelectedDay
+        updateEntry(for: targetDay) { currentHabit, currentValue in
+            switch currentHabit.goalType {
+            case .binary:
+                return 1
+            case .counter(let target, _):
+                return min(Self.maxCounterValue, max(currentValue, max(1, target)))
+            }
+        }
+    }
+
+    /// Сбрасывает значение выбранного дня в 0.
+    func resetSelectedDay() {
+        let targetDay = activeSelectedDay
+        updateEntry(for: targetDay) { _, _ in 0 }
+    }
+
+    /// Изменяет значение за сегодняшний день на заданную дельту с учётом типа цели и границ 0...9999.
     func adjustToday(delta: Int) {
         guard delta != 0 else { return }
         let today = container.todayDayKey
-
-        do {
-            errorMessage = nil
-            guard let currentHabit = try resolveCurrentHabit() else { return }
-            let entriesByDay = try fetchEntriesByDay()
-            let currentValue = entriesByDay[today] ?? 0
-
-            let newValue: Int
+        updateEntry(for: today) { currentHabit, currentValue in
             switch currentHabit.goalType {
             case .binary:
-                newValue = delta > 0 ? 1 : 0
+                return delta > 0 ? 1 : 0
             case .counter:
-                newValue = max(0, currentValue + delta)
+                return min(Self.maxCounterValue, max(0, currentValue + delta))
             }
-
-            guard newValue != currentValue else {
-                if habit == nil || monthSummary == nil {
-                    load()
-                }
-                return
-            }
-
-            try persistEntryUpdate(
-                habit: currentHabit,
-                dayKey: today,
-                previousValue: currentValue,
-                newValue: newValue
-            )
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
@@ -198,8 +345,7 @@ final class HabitDetailViewModel {
         if let habit {
             return habit
         }
-        let habits = try container.repository.fetchHabits(includeArchived: true)
-        return habits.first(where: { $0.id == habitID })
+        return try container.repository.fetchHabit(id: habitID)
     }
 
     private func fetchEntriesByDay() throws -> [DayKey: Int] {
@@ -210,6 +356,38 @@ final class HabitDetailViewModel {
             map[entry.dayKey] = max(0, entry.value)
         }
         return map
+    }
+
+    private func updateEntry(
+        for dayKey: DayKey,
+        computeNewValue: (Habit, Int) -> Int
+    ) {
+        let today = container.todayDayKey
+        guard dayKey <= today else { return }
+
+        do {
+            errorMessage = nil
+            guard let currentHabit = try resolveCurrentHabit() else { return }
+            let entriesByDay = try fetchEntriesByDay()
+            let currentValue = entriesByDay[dayKey] ?? 0
+            let newValue = computeNewValue(currentHabit, currentValue)
+
+            guard newValue != currentValue else {
+                if habit == nil || monthSummary == nil {
+                    load()
+                }
+                return
+            }
+
+            try persistEntryUpdate(
+                habit: currentHabit,
+                dayKey: dayKey,
+                previousValue: currentValue,
+                newValue: newValue
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func persistEntryUpdate(
