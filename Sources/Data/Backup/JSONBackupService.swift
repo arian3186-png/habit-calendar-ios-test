@@ -43,9 +43,14 @@ struct JSONBackupService: Sendable {
         let version: Int
     }
 
+    private struct EntryDeduplicationKey: Hashable {
+        let habitID: UUID
+        let dayInt: Int
+    }
+
     init() {}
 
-    func exportData(from repository: SwiftDataHabitRepository, now: Date = Date()) throws -> Data {
+    func exportData(from repository: HabitBackupManaging, now: Date = Date()) throws -> Data {
         let habits = try repository.fetchHabits(includeArchived: true)
         let entries = try repository.fetchAllEntries()
         let snapshot = HabitBackupSnapshot(
@@ -61,10 +66,8 @@ struct JSONBackupService: Sendable {
         return try encoder.encode(snapshot)
     }
 
-    func importData(
-        _ data: Data,
-        into repository: SwiftDataHabitRepository
-    ) throws -> (habitsCount: Int, entriesCount: Int) {
+    /// Разбирает, валидирует и дедуплицирует JSON-снимок без изменения хранилища.
+    func parseAndValidate(_ data: Data) throws -> (habits: [Habit], entries: [HabitEntry]) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
 
@@ -86,12 +89,46 @@ struct JSONBackupService: Sendable {
             throw JSONBackupError.invalidJSON
         }
 
-        let validHabitIDs = Set(snapshot.habits.map(\.id))
-        let validEntries = snapshot.entries.filter { entry in
-            entry.value > 0 && validHabitIDs.contains(entry.habitID)
+        var uniqueHabits: [Habit] = []
+        var habitIndexByID: [UUID: Int] = [:]
+        for habit in snapshot.habits {
+            if let existingIndex = habitIndexByID[habit.id] {
+                uniqueHabits[existingIndex] = habit
+            } else {
+                habitIndexByID[habit.id] = uniqueHabits.count
+                uniqueHabits.append(habit)
+            }
         }
 
-        try repository.replaceAll(habits: snapshot.habits, entries: validEntries)
-        return (habitsCount: snapshot.habits.count, entriesCount: validEntries.count)
+        var deduplicatedEntries: [HabitEntry] = []
+        var entryIndexByKey: [EntryDeduplicationKey: Int] = [:]
+        for entry in snapshot.entries where entry.value > 0 && habitIndexByID[entry.habitID] != nil {
+            let key = EntryDeduplicationKey(habitID: entry.habitID, dayInt: entry.dayKey.compactInt)
+            if let existingIndex = entryIndexByKey[key] {
+                if entry.value >= deduplicatedEntries[existingIndex].value {
+                    deduplicatedEntries[existingIndex] = entry
+                }
+            } else {
+                entryIndexByKey[key] = deduplicatedEntries.count
+                deduplicatedEntries.append(entry)
+            }
+        }
+
+        return (habits: uniqueHabits, entries: deduplicatedEntries)
+    }
+
+    /// Проверяет файл резервной копии и возвращает количество привычек и отметок до импорта.
+    func previewImport(_ data: Data) throws -> (habitsCount: Int, entriesCount: Int) {
+        let sanitized = try parseAndValidate(data)
+        return (habitsCount: sanitized.habits.count, entriesCount: sanitized.entries.count)
+    }
+
+    func importData(
+        _ data: Data,
+        into repository: HabitBackupManaging
+    ) throws -> (habitsCount: Int, entriesCount: Int) {
+        let sanitized = try parseAndValidate(data)
+        try repository.replaceAll(habits: sanitized.habits, entries: sanitized.entries)
+        return (habitsCount: sanitized.habits.count, entriesCount: sanitized.entries.count)
     }
 }

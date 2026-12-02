@@ -21,11 +21,31 @@ enum HabitFormatting {
     }
 
     static func monthFractionText(for summary: HabitMonthSummary) -> String {
-        "\(summary.completedCount) из \(summary.scheduledCount) за месяц"
+        if summary.scheduledCount > 0 && summary.completedCount > summary.scheduledCount {
+            return "выполнено \(summary.completedCount) (цель \(summary.scheduledCount)) за месяц"
+        }
+        return "\(summary.completedCount) из \(summary.scheduledCount) за месяц"
     }
 
     static func monthSummarySentence(for summary: HabitMonthSummary) -> String {
-        "Завершено на \(summary.completionPercent)% за месяц (\(summary.completedCount) из \(summary.scheduledCount))"
+        if summary.scheduledCount > 0 && summary.completedCount > summary.scheduledCount {
+            return "Завершено на \(summary.completionPercent)% за месяц (выполнено \(summary.completedCount), цель \(summary.scheduledCount))"
+        }
+        return "Завершено на \(summary.completionPercent)% за месяц (\(summary.completedCount) из \(summary.scheduledCount))"
+    }
+
+    static func dayHeaderLabel(
+        for dayKey: DayKey,
+        today: DayKey,
+        calendarEngine: CalendarEngine
+    ) -> String {
+        if dayKey == today {
+            return "Сегодня"
+        }
+        if dayKey == calendarEngine.addingDays(-1, to: today) {
+            return "Вчера"
+        }
+        return calendarEngine.dayMonthTitle(for: dayKey)
     }
 
     static func counterProgressText(value: Int, goalType: HabitGoalType) -> String? {

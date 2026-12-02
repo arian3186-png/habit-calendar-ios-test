@@ -97,7 +97,11 @@ struct ProgressCalculator: Sendable {
 
         let periodEnd = min(lastDay, referenceDay)
         let earliestEntry = entriesByDay.keys
-            .filter { $0 >= firstDay && $0 <= periodEnd && (entriesByDay[$0] ?? 0) > 0 }
+            .filter {
+                $0 >= firstDay
+                    && $0 <= periodEnd
+                    && habit.goalType.isCompleted(value: entriesByDay[$0] ?? 0)
+            }
             .min()
 
         let baseStart = max(firstDay, habit.createdAt)

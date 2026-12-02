@@ -141,7 +141,8 @@ enum HabitMapper {
     }
 
     static func toDomain(_ record: HabitEntryRecord) -> HabitEntry? {
-        guard let habitID = record.habit?.id,
+        guard record.value > 0,
+              let habitID = record.habit?.id,
               let dayKey = DayKey.from(compactInt: record.dayInt) else {
             return nil
         }

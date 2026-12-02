@@ -36,7 +36,11 @@ struct StreakCalculator: Sendable {
         referenceDay: DayKey
     ) -> HabitStreakSummary {
         let earliestCompleted = entriesByDay
-            .filter { $0.key <= referenceDay && habit.goalType.isCompleted(value: $0.value) }
+            .filter { dayKey, value in
+                dayKey <= referenceDay
+                    && habit.goalType.isCompleted(value: value)
+                    && habit.schedule.isScheduled(on: calendarEngine.weekday(for: dayKey))
+            }
             .map(\.key)
             .min()
 
@@ -50,15 +54,17 @@ struct StreakCalculator: Sendable {
         var cursor = startDay
 
         while cursor <= referenceDay {
-            let value = entriesByDay[cursor] ?? 0
-            let completed = habit.goalType.isCompleted(value: value)
             let isScheduled = habit.schedule.isScheduled(on: calendarEngine.weekday(for: cursor))
 
-            if completed {
-                running += 1
-                best = max(best, running)
-            } else if isScheduled && cursor < referenceDay {
-                running = 0
+            if isScheduled {
+                let value = entriesByDay[cursor] ?? 0
+                let completed = habit.goalType.isCompleted(value: value)
+                if completed {
+                    running += 1
+                    best = max(best, running)
+                } else if cursor < referenceDay {
+                    running = 0
+                }
             }
 
             cursor = calendarEngine.addingDays(1, to: cursor)

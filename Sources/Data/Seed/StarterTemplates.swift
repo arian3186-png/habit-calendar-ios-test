@@ -201,15 +201,17 @@ final class SeedDataService: @unchecked Sendable {
             calendarEngine: calendarEngine
         )
 
-        for habit in seed.habits {
-            try repository.saveHabit(habit)
-        }
-        for entry in seed.entries {
-            try repository.upsertEntry(
-                habitID: entry.habitID,
-                dayKey: entry.dayKey,
-                value: entry.value
-            )
+        if let backupRepo = repository as? HabitBackupManaging {
+            try backupRepo.replaceAll(habits: seed.habits, entries: seed.entries)
+        } else {
+            try repository.saveHabits(seed.habits)
+            for entry in seed.entries {
+                try repository.upsertEntry(
+                    habitID: entry.habitID,
+                    dayKey: entry.dayKey,
+                    value: entry.value
+                )
+            }
         }
 
         userDefaults.set(true, forKey: seededKey)
