@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Универсальное пустое состояние для списка привычек, поиска и архива.
 struct EmptyStateView: View {
+    @ScaledMetric(relativeTo: .title2) private var iconBadgeSize: CGFloat = 68
+
     let title: String
     let subtitle: String
     let systemImage: String
@@ -25,25 +27,25 @@ struct EmptyStateView: View {
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: systemImage)
-                .font(.system(size: 28, weight: .semibold, design: .rounded))
+                .font(.system(.title2, design: .rounded, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 68, height: 68)
+                .frame(width: min(iconBadgeSize, 96), height: min(iconBadgeSize, 96))
                 .background(
                     Circle()
-                        .fill(Color.secondary.opacity(0.12))
+                        .fill(Color(.secondarySystemFill))
                 )
                 .accessibilityHidden(true)
 
             VStack(spacing: 6) {
                 Text(title)
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.primary)
+                    .font(.system(.title3, design: .rounded, weight: .semibold))
+                    .foregroundStyle(Color.primary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text(subtitle)
-                    .font(.system(size: 14, weight: .regular, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .font(.system(.subheadline, design: .rounded))
+                    .foregroundStyle(Color.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -53,8 +55,9 @@ struct EmptyStateView: View {
                let onPrimaryAction {
                 Button(action: onPrimaryAction) {
                     Text(primaryButtonTitle)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.background)
+                        .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                        .foregroundStyle(Color(.systemBackground))
+                        .multilineTextAlignment(.center)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 12)
                         .background(
@@ -80,6 +83,18 @@ struct EmptyStateView: View {
         primaryButtonTitle: "Создать привычку",
         onPrimaryAction: {}
     )
+}
+
+#Preview("Тёмная тема") {
+    EmptyStateView(
+        title: "Пока нет привычек",
+        subtitle: "Добавьте первую привычку, чтобы отслеживать прогресс каждый день.",
+        systemImage: "calendar.badge.plus",
+        primaryButtonTitle: "Создать привычку",
+        onPrimaryAction: {}
+    )
+    .background(Color(.systemBackground))
+    .preferredColorScheme(.dark)
 }
 
 #Preview("Без кнопки") {

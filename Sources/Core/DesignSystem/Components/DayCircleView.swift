@@ -2,6 +2,9 @@ import SwiftUI
 
 /// Индикатор календарного дня с поддержкой частичного прогресса, выделения «сегодня» и неактивных дней.
 struct DayCircleView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .caption) private var textScaleBase: CGFloat = 10
+
     let label: String
     let progress: Double
     let isCompleted: Bool
@@ -10,7 +13,7 @@ struct DayCircleView: View {
     let isFuture: Bool
     let palette: HabitPalette
     let diameter: CGFloat
-    let incompleteTextColor: Color
+    private let customIncompleteTextColor: Color?
 
     init(
         label: String,
@@ -31,7 +34,11 @@ struct DayCircleView: View {
         self.isFuture = isFuture
         self.palette = palette
         self.diameter = diameter
-        self.incompleteTextColor = incompleteTextColor ?? palette.accent.opacity(0.85)
+        self.customIncompleteTextColor = incompleteTextColor
+    }
+
+    var incompleteTextColor: Color {
+        customIncompleteTextColor ?? palette.accent.opacity(colorScheme == .dark ? 0.95 : 0.85)
     }
 
     private var clampedProgress: Double {
@@ -43,28 +50,34 @@ struct DayCircleView: View {
         !isCompleted && clampedProgress > 0 && clampedProgress < 1
     }
 
+    private var scaledFontSize: CGFloat {
+        let baseSize = max(10, diameter * 0.37)
+        let scale = min(1.2, max(0.9, textScaleBase / 10))
+        return baseSize * scale
+    }
+
     private var circleFillColor: Color {
         if isCompleted {
             return palette.accent
         }
         if isFuture {
-            return palette.mutedCircle.opacity(0.35)
+            return palette.mutedCircle.opacity(colorScheme == .dark ? 0.42 : 0.35)
         }
         if !isScheduled {
-            return palette.mutedCircle.opacity(0.48)
+            return palette.mutedCircle.opacity(colorScheme == .dark ? 0.56 : 0.48)
         }
         return palette.mutedCircle
     }
 
     private var labelColor: Color {
         if isCompleted {
-            return .white
+            return palette.accentContrastForeground
         }
         if isFuture {
-            return incompleteTextColor.opacity(0.45)
+            return incompleteTextColor.opacity(colorScheme == .dark ? 0.50 : 0.45)
         }
         if !isScheduled {
-            return incompleteTextColor.opacity(0.55)
+            return incompleteTextColor.opacity(colorScheme == .dark ? 0.62 : 0.55)
         }
         return incompleteTextColor
     }
@@ -79,7 +92,7 @@ struct DayCircleView: View {
                 let arcSize = diameter + 1.5
                 Circle()
                     .stroke(
-                        palette.accent.opacity(isFuture ? 0.12 : 0.18),
+                        palette.accent.opacity(isFuture ? 0.14 : (colorScheme == .dark ? 0.24 : 0.18)),
                         lineWidth: 2.2
                     )
                     .frame(width: arcSize, height: arcSize)
@@ -87,7 +100,7 @@ struct DayCircleView: View {
                 Circle()
                     .trim(from: 0, to: clampedProgress)
                     .stroke(
-                        palette.accent.opacity(isFuture ? 0.45 : 0.85),
+                        palette.accent.opacity(isFuture ? 0.50 : (colorScheme == .dark ? 0.95 : 0.85)),
                         style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
@@ -97,17 +110,22 @@ struct DayCircleView: View {
             if isToday {
                 Circle()
                     .stroke(
-                        palette.accent.opacity(isCompleted ? 0.55 : 0.45),
+                        palette.accent.opacity(
+                            isCompleted
+                                ? (colorScheme == .dark ? 0.68 : 0.55)
+                                : (colorScheme == .dark ? 0.58 : 0.45)
+                        ),
                         lineWidth: 1.8
                     )
                     .frame(width: diameter + 6, height: diameter + 6)
             }
 
             Text(label)
-                .font(.system(size: max(10, diameter * 0.37), weight: .semibold, design: .rounded))
+                .font(.system(size: scaledFontSize, weight: .semibold, design: .rounded))
                 .foregroundStyle(labelColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+                .padding(.horizontal, 2)
         }
         .frame(width: diameter + 6, height: diameter + 6)
         .animation(.spring(response: 0.3, dampingFraction: 0.82), value: clampedProgress)
@@ -116,7 +134,11 @@ struct DayCircleView: View {
 }
 
 private struct DayCirclePreviewGallery: View {
-    private let palette = HabitPalette.resolve(.blue)
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: HabitPalette {
+        HabitPalette.resolve(.blue, colorScheme: colorScheme)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -162,6 +184,12 @@ private struct DayCirclePreviewGallery: View {
     }
 }
 
-#Preview {
+#Preview("Светлая тема") {
     DayCirclePreviewGallery()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Тёмная тема") {
+    DayCirclePreviewGallery()
+        .preferredColorScheme(.dark)
 }

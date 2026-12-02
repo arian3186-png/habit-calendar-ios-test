@@ -12,7 +12,7 @@ struct CalendarEngine: Sendable {
     }
 
     static func makeDefaultCalendar(
-        timeZone: TimeZone = .current,
+        timeZone: TimeZone = .autoupdatingCurrent,
         locale: Locale = Locale(identifier: "ru_RU")
     ) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -92,13 +92,70 @@ struct CalendarEngine: Sendable {
     }
 
     func monthTitle(year: Int, month: Int) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = calendar.locale ?? Locale(identifier: "ru_RU")
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "LLLL yyyy"
-        let raw = formatter.string(from: noonDate(for: DayKey(year: year, month: month, day: 1)))
+        let raw = DateFormatterCache.shared.string(
+            from: noonDate(for: DayKey(year: year, month: month, day: 1)),
+            calendar: calendar,
+            dateFormat: "LLLL yyyy"
+        )
         guard let firstChar = raw.first else { return raw }
         return firstChar.uppercased() + raw.dropFirst()
+    }
+
+    func dayMonthTitle(for dayKey: DayKey) -> String {
+        DateFormatterCache.shared.string(
+            from: noonDate(for: dayKey),
+            calendar: calendar,
+            dateFormat: "d MMMM"
+        )
+    }
+
+    func isoDateString(for date: Date) -> String {
+        dayKey(for: date).isoString
+    }
+}
+
+/// Потокобезопасный кэш `DateFormatter`, устраняющий повторные аллокации при форматировании дат.
+private final class DateFormatterCache: @unchecked Sendable {
+    static let shared = DateFormatterCache()
+
+    private struct CacheKey: Hashable {
+        let localeIdentifier: String
+        let timeZoneIdentifier: String
+        let isAutoUpdating: Bool
+        let dateFormat: String
+    }
+
+    private let lock = NSLock()
+    private var formatters: [CacheKey: DateFormatter] = [:]
+
+    private init() {}
+
+    func string(from date: Date, calendar: Calendar, dateFormat: String) -> String {
+        let locale = calendar.locale ?? Locale(identifier: "ru_RU")
+        let timeZone = calendar.timeZone
+        let key = CacheKey(
+            localeIdentifier: locale.identifier,
+            timeZoneIdentifier: timeZone.identifier,
+            isAutoUpdating: timeZone == .autoupdatingCurrent,
+            dateFormat: dateFormat
+        )
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let formatter: DateFormatter
+        if let cached = formatters[key] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.calendar = calendar
+            created.locale = locale
+            created.timeZone = timeZone
+            created.dateFormat = dateFormat
+            formatters[key] = created
+            formatter = created
+        }
+
+        return formatter.string(from: date)
     }
 }

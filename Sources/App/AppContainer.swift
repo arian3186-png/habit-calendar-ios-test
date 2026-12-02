@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftData
+import UserNotifications
 
 /// Главный DI-контейнер приложения с зависимостями для всех экранов.
 @Observable
@@ -9,6 +10,7 @@ final class AppContainer {
     let modelContainer: ModelContainer
     let repository: HabitRepositoryProtocol
     let swiftDataRepository: SwiftDataHabitRepository
+    let backupManager: HabitBackupManaging
     let calendarEngine: CalendarEngine
     let streakCalculator: StreakCalculator
     let progressCalculator: ProgressCalculator
@@ -17,24 +19,48 @@ final class AppContainer {
     let haptics: HapticsProviding
     let backupService: JSONBackupService
     let seedService: SeedDataService
+    let isUsingInMemoryFallback: Bool
+    let storageFallbackMessage: String?
 
-    /// Инкрементируется при любой мутации данных, чтобы открытые экраны/списки мгновенно обновлялись.
+    private let userDefaults: UserDefaults
+    private var notificationDelegate: NotificationResponseDelegate?
+    private var storedAppearanceMode: AppAppearanceMode = .system
+
+    /// Инкрементируется при любых изменениях привычек или отметок для синхронизации экранов.
     private(set) var dataRevision: Int = 0
+
+    /// Текущий режим оформления интерфейса (системный, светлый или тёмный).
+    var appearanceMode: AppAppearanceMode {
+        get { storedAppearanceMode }
+        set {
+            guard storedAppearanceMode != newValue else { return }
+            storedAppearanceMode = newValue
+            userDefaults.set(newValue.rawValue, forKey: AppAppearanceMode.storageKey)
+        }
+    }
+
+    /// Ожидающий обработки идентификатор привычки из нажатия на локальное уведомление.
+    var pendingDeepLinkHabitID: UUID?
 
     init(
         modelContainer: ModelContainer,
         swiftDataRepository: SwiftDataHabitRepository,
         repository: HabitRepositoryProtocol? = nil,
+        backupManager: HabitBackupManaging? = nil,
         calendarEngine: CalendarEngine = CalendarEngine(),
         clock: ClockProviding = SystemClock(),
         notifications: NotificationScheduling = LocalNotificationService(),
         haptics: HapticsProviding = UIKitHapticService(),
         backupService: JSONBackupService = JSONBackupService(),
-        seedService: SeedDataService = SeedDataService()
+        seedService: SeedDataService = SeedDataService(),
+        userDefaults: UserDefaults = .standard,
+        isUsingInMemoryFallback: Bool = false,
+        storageFallbackMessage: String? = nil
     ) {
         self.modelContainer = modelContainer
         self.swiftDataRepository = swiftDataRepository
         self.repository = repository ?? swiftDataRepository
+        self.backupManager = backupManager ?? swiftDataRepository
         self.calendarEngine = calendarEngine
         self.streakCalculator = StreakCalculator(calendarEngine: calendarEngine)
         self.progressCalculator = ProgressCalculator(calendarEngine: calendarEngine)
@@ -43,6 +69,16 @@ final class AppContainer {
         self.haptics = haptics
         self.backupService = backupService
         self.seedService = seedService
+        self.userDefaults = userDefaults
+        self.isUsingInMemoryFallback = isUsingInMemoryFallback
+        self.storageFallbackMessage = storageFallbackMessage
+
+        if let storedRawValue = userDefaults.string(forKey: AppAppearanceMode.storageKey),
+           let storedMode = AppAppearanceMode(rawValue: storedRawValue) {
+            self.storedAppearanceMode = storedMode
+        } else {
+            self.storedAppearanceMode = .system
+        }
     }
 
     var todayDayKey: DayKey {
@@ -51,6 +87,19 @@ final class AppContainer {
 
     func notifyDataChanged() {
         dataRevision &+= 1
+    }
+
+    func consumePendingDeepLinkHabitID() -> UUID? {
+        defer { pendingDeepLinkHabitID = nil }
+        return pendingDeepLinkHabitID
+    }
+
+    func configureNotificationDelegate() {
+        let delegate = NotificationResponseDelegate { [weak self] habitID in
+            self?.pendingDeepLinkHabitID = habitID
+        }
+        self.notificationDelegate = delegate
+        UNUserNotificationCenter.current().delegate = delegate
     }
 
     func prepareInitialData() {
@@ -69,6 +118,9 @@ final class AppContainer {
     static func makeLive() -> AppContainer {
         let schema = Schema(versionedSchema: HabitSchemaV1.self)
         let container: ModelContainer
+        let isUsingInMemoryFallback: Bool
+        let storageFallbackMessage: String?
+
         do {
             let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
             container = try ModelContainer(
@@ -76,6 +128,8 @@ final class AppContainer {
                 migrationPlan: HabitMigrationPlan.self,
                 configurations: [config]
             )
+            isUsingInMemoryFallback = false
+            storageFallbackMessage = nil
         } catch {
             // Запасной вариант, чтобы приложение не падало при повреждении локальной базы.
             let fallbackConfig = ModelConfiguration(isStoredInMemoryOnly: true)
@@ -85,14 +139,19 @@ final class AppContainer {
             )) ?? {
                 preconditionFailure("Unable to create SwiftData ModelContainer: \(error)")
             }()
+            isUsingInMemoryFallback = true
+            storageFallbackMessage = "Не удалось открыть локальное хранилище. Данные работают в памяти и не сохранятся после перезапуска."
         }
 
         let repo = SwiftDataHabitRepository(container: container)
         let appContainer = AppContainer(
             modelContainer: container,
-            swiftDataRepository: repo
+            swiftDataRepository: repo,
+            isUsingInMemoryFallback: isUsingInMemoryFallback,
+            storageFallbackMessage: storageFallbackMessage
         )
         appContainer.prepareInitialData()
+        appContainer.configureNotificationDelegate()
         return appContainer
     }
 

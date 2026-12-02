@@ -17,9 +17,17 @@ protocol NotificationScheduling: Sendable {
     func removeReminder(for habitID: UUID) async
 }
 
-/// Планировщик локальных уведомлений поверх `UNUserNotificationCenter`.
-final class LocalNotificationService: NotificationScheduling, @unchecked Sendable {
-    private static let identifierPrefix = "habit-reminder-"
+/// Абстракция системного центра уведомлений для изолированного unit-тестирования.
+protocol NotificationCenterClient: Sendable {
+    func authorizationStatus() async -> NotificationAuthStatus
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+    func pendingNotificationRequests() async -> [UNNotificationRequest]
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+}
+
+/// Боевая обёртка над `UNUserNotificationCenter`.
+final class LiveNotificationCenterClient: NotificationCenterClient, @unchecked Sendable {
     private let center: UNUserNotificationCenter
 
     init(center: UNUserNotificationCenter = .current()) {
@@ -40,9 +48,45 @@ final class LocalNotificationService: NotificationScheduling, @unchecked Sendabl
         }
     }
 
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
+        try await center.requestAuthorization(options: options)
+    }
+
+    func add(_ request: UNNotificationRequest) async throws {
+        try await center.add(request)
+    }
+
+    func pendingNotificationRequests() async -> [UNNotificationRequest] {
+        await center.pendingNotificationRequests()
+    }
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+}
+
+/// Планировщик локальных уведомлений поверх `NotificationCenterClient`.
+final class LocalNotificationService: NotificationScheduling, Sendable {
+    static let habitIDUserInfoKey = "habitID"
+
+    private static let identifierPrefix = "habit-reminder-"
+    private let client: NotificationCenterClient
+
+    init(client: NotificationCenterClient) {
+        self.client = client
+    }
+
+    convenience init(center: UNUserNotificationCenter = .current()) {
+        self.init(client: LiveNotificationCenterClient(center: center))
+    }
+
+    func authorizationStatus() async -> NotificationAuthStatus {
+        await client.authorizationStatus()
+    }
+
     func requestAuthorization() async -> Bool {
         do {
-            return try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            return try await client.requestAuthorization(options: [.alert, .sound, .badge])
         } catch {
             return false
         }
@@ -60,7 +104,7 @@ final class LocalNotificationService: NotificationScheduling, @unchecked Sendabl
         let requests = makeNotificationRequests(for: habit, reminder: reminder)
         for request in requests {
             do {
-                try await center.add(request)
+                try await client.add(request)
             } catch {
                 // Ошибка регистрации отдельного запроса не должна прерывать остальные напоминания.
                 continue
@@ -70,7 +114,7 @@ final class LocalNotificationService: NotificationScheduling, @unchecked Sendabl
 
     func syncAllReminders(for habits: [Habit]) async {
         let activeBaseIdentifiers = Set(habits.map { Self.baseIdentifier(for: $0.id) })
-        let pendingRequests = await center.pendingNotificationRequests()
+        let pendingRequests = await client.pendingNotificationRequests()
         let orphanIdentifiers = pendingRequests
             .map(\.identifier)
             .filter { identifier in
@@ -81,7 +125,7 @@ final class LocalNotificationService: NotificationScheduling, @unchecked Sendabl
             }
 
         if !orphanIdentifiers.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: orphanIdentifiers)
+            client.removePendingNotificationRequests(withIdentifiers: orphanIdentifiers)
         }
 
         for habit in habits {
@@ -90,12 +134,19 @@ final class LocalNotificationService: NotificationScheduling, @unchecked Sendabl
     }
 
     func removeReminder(for habitID: UUID) async {
-        center.removePendingNotificationRequests(withIdentifiers: Self.allIdentifiers(for: habitID))
+        client.removePendingNotificationRequests(withIdentifiers: Self.allIdentifiers(for: habitID))
     }
 
     // MARK: - Helpers
 
-    private func makeNotificationRequests(
+    static func habitID(from userInfo: [AnyHashable: Any]) -> UUID? {
+        guard let rawValue = userInfo[habitIDUserInfoKey] as? String else {
+            return nil
+        }
+        return UUID(uuidString: rawValue)
+    }
+
+    func makeNotificationRequests(
         for habit: Habit,
         reminder: HabitReminder
     ) -> [UNNotificationRequest] {
@@ -104,18 +155,16 @@ final class LocalNotificationService: NotificationScheduling, @unchecked Sendabl
 
         switch habit.schedule {
         case .daily, .weeklyTarget:
-            var components = DateComponents()
-            components.hour = hour
-            components.minute = minute
-            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
-            let request = UNNotificationRequest(
-                identifier: Self.baseIdentifier(for: habit.id),
-                content: makeContent(for: habit),
-                trigger: trigger
-            )
-            return [request]
+            return [makeDailyRequest(for: habit, hour: hour, minute: minute)]
 
         case .weekdays(let days):
+            guard !days.isEmpty else {
+                return []
+            }
+            if days.count == Weekday.allCases.count {
+                return [makeDailyRequest(for: habit, hour: hour, minute: minute)]
+            }
+
             let orderedDays = days.sorted { $0.rawValue < $1.rawValue }
             return orderedDays.map { weekday in
                 var components = DateComponents()
@@ -132,27 +181,77 @@ final class LocalNotificationService: NotificationScheduling, @unchecked Sendabl
         }
     }
 
+    private func makeDailyRequest(
+        for habit: Habit,
+        hour: Int,
+        minute: Int
+    ) -> UNNotificationRequest {
+        var components = DateComponents()
+        components.hour = hour
+        components.minute = minute
+        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+        return UNNotificationRequest(
+            identifier: Self.baseIdentifier(for: habit.id),
+            content: makeContent(for: habit),
+            trigger: trigger
+        )
+    }
+
     private func makeContent(for habit: Habit) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = habit.displayTitle
         content.body = "Время отметить привычку"
         content.sound = .default
-        content.userInfo = ["habitID": habit.id.uuidString]
+        content.userInfo = [Self.habitIDUserInfoKey: habit.id.uuidString]
         return content
     }
 
-    private static func baseIdentifier(for habitID: UUID) -> String {
+    static func baseIdentifier(for habitID: UUID) -> String {
         "\(identifierPrefix)\(habitID.uuidString)"
     }
 
-    private static func weekdayIdentifier(for habitID: UUID, weekdayRawValue: Int) -> String {
+    static func weekdayIdentifier(for habitID: UUID, weekdayRawValue: Int) -> String {
         "\(baseIdentifier(for: habitID))-\(weekdayRawValue)"
     }
 
-    private static func allIdentifiers(for habitID: UUID) -> [String] {
+    static func allIdentifiers(for habitID: UUID) -> [String] {
         let base = baseIdentifier(for: habitID)
         let weekdayIDs = (1...7).map { "\(base)-\($0)" }
         return [base] + weekdayIDs
+    }
+}
+
+/// Делегат центра уведомлений для отображения баннеров в foreground и deep-link навигации по тапу.
+final class NotificationResponseDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    private let onOpenHabit: @MainActor @Sendable (UUID) -> Void
+
+    init(onOpenHabit: @escaping @MainActor @Sendable (UUID) -> Void) {
+        self.onOpenHabit = onOpenHabit
+        super.init()
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let habitID = LocalNotificationService.habitID(
+            from: response.notification.request.content.userInfo
+        ) {
+            let onOpenHabit = self.onOpenHabit
+            Task { @MainActor in
+                onOpenHabit(habitID)
+            }
+        }
+        completionHandler()
     }
 }
 
