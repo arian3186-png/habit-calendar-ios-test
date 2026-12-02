@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Анимированное круговое кольцо прогресса.
+/// Деликатное тонкое анимированное кольцо прогресса в стиле Warm Soft Minimalism.
 struct ProgressRingView: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -12,7 +12,7 @@ struct ProgressRingView: View {
 
     init(
         progress: Double,
-        lineWidth: CGFloat = 8,
+        lineWidth: CGFloat = 6.5,
         accentColor: Color,
         trackColor: Color? = nil,
         size: CGFloat = 118
@@ -25,7 +25,7 @@ struct ProgressRingView: View {
     }
 
     var trackColor: Color {
-        customTrackColor ?? accentColor.opacity(colorScheme == .dark ? 0.24 : 0.20)
+        customTrackColor ?? accentColor.opacity(colorScheme == .dark ? 0.20 : 0.15)
     }
 
     private var clampedProgress: Double {
@@ -59,25 +59,41 @@ private struct ProgressRingPreviewGallery: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let surface = AppSurfacePalette.resolve(colorScheme: colorScheme)
         let amberPalette = HabitPalette.resolve(.amber, colorScheme: colorScheme)
         let bluePalette = HabitPalette.resolve(.blue, colorScheme: colorScheme)
 
         HStack(spacing: 24) {
+            ZStack {
+                ProgressRingView(
+                    progress: 0.88,
+                    accentColor: amberPalette.accent,
+                    size: 108
+                )
+                Text("88%")
+                    .font(.system(.title3, design: .rounded, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(surface.primaryText)
+            }
+
             ProgressRingView(
-                progress: 0.72,
-                lineWidth: 8,
-                accentColor: amberPalette.accent,
-                size: 118
-            )
-            ProgressRingView(
-                progress: 0,
-                lineWidth: 8,
+                progress: 0.35,
+                lineWidth: 6,
                 accentColor: bluePalette.accent,
-                size: 80
+                size: 76
             )
         }
+        .padding(24)
+        .background(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(surface.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(surface.divider, lineWidth: 1)
+                )
+        )
         .padding()
-        .background(Color(.systemBackground))
+        .background(surface.canvas)
     }
 }
 

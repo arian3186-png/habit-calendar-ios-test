@@ -14,6 +14,7 @@ final class AppContainer {
     let calendarEngine: CalendarEngine
     let streakCalculator: StreakCalculator
     let progressCalculator: ProgressCalculator
+    let overallStatsCalculator: OverallStatsCalculator
     let clock: ClockProviding
     let notifications: NotificationScheduling
     let haptics: HapticsProviding
@@ -25,6 +26,7 @@ final class AppContainer {
     private let userDefaults: UserDefaults
     private var notificationDelegate: NotificationResponseDelegate?
     private var storedAppearanceMode: AppAppearanceMode = .system
+    private var storedListDensity: HabitListDensity = .cards
 
     /// Инкрементируется при любых изменениях привычек или отметок для синхронизации экранов.
     private(set) var dataRevision: Int = 0
@@ -36,6 +38,16 @@ final class AppContainer {
             guard storedAppearanceMode != newValue else { return }
             storedAppearanceMode = newValue
             userDefaults.set(newValue.rawValue, forKey: AppAppearanceMode.storageKey)
+        }
+    }
+
+    /// Плотность отображения списка привычек (карточки или компактный режим).
+    var listDensity: HabitListDensity {
+        get { storedListDensity }
+        set {
+            guard storedListDensity != newValue else { return }
+            storedListDensity = newValue
+            userDefaults.set(newValue.rawValue, forKey: HabitListDensity.storageKey)
         }
     }
 
@@ -64,6 +76,7 @@ final class AppContainer {
         self.calendarEngine = calendarEngine
         self.streakCalculator = StreakCalculator(calendarEngine: calendarEngine)
         self.progressCalculator = ProgressCalculator(calendarEngine: calendarEngine)
+        self.overallStatsCalculator = OverallStatsCalculator(calendarEngine: calendarEngine)
         self.clock = clock
         self.notifications = notifications
         self.haptics = haptics
@@ -78,6 +91,13 @@ final class AppContainer {
             self.storedAppearanceMode = storedMode
         } else {
             self.storedAppearanceMode = .system
+        }
+
+        if let storedDensityRawValue = userDefaults.string(forKey: HabitListDensity.storageKey),
+           let storedDensity = HabitListDensity(rawValue: storedDensityRawValue) {
+            self.storedListDensity = storedDensity
+        } else {
+            self.storedListDensity = .cards
         }
     }
 

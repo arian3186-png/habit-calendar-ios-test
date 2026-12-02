@@ -9,7 +9,7 @@ struct HabitCalendarApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HabitsListView(container: container)
+            MainTabView(container: container)
                 .preferredColorScheme(container.appearanceMode.colorScheme)
                 .task {
                     await container.syncAllReminders()

@@ -35,6 +35,10 @@ struct HabitEditorView: View {
         HabitPalette.resolve(viewModel.theme, colorScheme: colorScheme)
     }
 
+    private var surface: AppSurfacePalette {
+        AppSurfacePalette.resolve(colorScheme: colorScheme)
+    }
+
     private var reminderBinding: Binding<Bool> {
         Binding(
             get: { viewModel.reminderEnabled },
@@ -60,14 +64,17 @@ struct HabitEditorView: View {
                 Section("Название и иконка") {
                     titleAndEmojiSection
                 }
+                .listRowBackground(surface.surface)
 
                 Section("Цвет") {
                     colorPaletteSection
                 }
+                .listRowBackground(surface.surface)
 
                 Section("Цель") {
                     goalSection
                 }
+                .listRowBackground(surface.surface)
 
                 Section("Расписание") {
                     SchedulePickerView(
@@ -80,10 +87,12 @@ struct HabitEditorView: View {
                         }
                     )
                 }
+                .listRowBackground(surface.surface)
 
                 Section("Напоминание") {
                     reminderSection
                 }
+                .listRowBackground(surface.surface)
 
                 if let error = viewModel.validationError {
                     Section {
@@ -91,14 +100,18 @@ struct HabitEditorView: View {
                             .font(.system(size: 14, weight: .medium, design: .rounded))
                             .foregroundStyle(.red)
                     }
+                    .listRowBackground(surface.surface)
                 }
 
                 if viewModel.isEditing {
                     Section {
                         editActionsSection
                     }
+                    .listRowBackground(surface.surface)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(surface.canvas)
             .tint(palette.accent)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(viewModel.navigationTitle)
@@ -192,12 +205,12 @@ struct HabitEditorView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(template.title)
                                     .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(surface.primaryText)
                                     .lineLimit(1)
 
                                 Text(template.subtitle)
                                     .font(.system(size: 11, weight: .regular, design: .rounded))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(surface.secondaryText)
                                     .lineLimit(1)
                             }
                         }
@@ -242,7 +255,7 @@ struct HabitEditorView: View {
                             .frame(width: 40, height: 40)
                             .background(
                                 Circle()
-                                    .fill(isSelected ? palette.cardBackground : Color(.tertiarySystemFill))
+                                    .fill(isSelected ? palette.cardBackground : surface.secondarySurface)
                             )
                             .overlay(
                                 Circle()
@@ -352,7 +365,7 @@ struct HabitEditorView: View {
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color(.tertiarySystemFill))
+                            .fill(surface.secondarySurface)
                     )
                     .onChange(of: viewModel.counterTarget) { _, newValue in
                         let clamped = min(999, max(1, newValue))

@@ -33,6 +33,61 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Плотность отображения списка привычек.
+enum HabitListDensity: String, CaseIterable, Identifiable, Sendable {
+    case cards
+    case compact
+
+    static let storageKey = "habit_calendar.list_density"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cards:
+            return "Карточки"
+        case .compact:
+            return "Компактный"
+        }
+    }
+}
+
+/// Базовые поверхности и текстовые токены приложения (Warm Cream / Warm Graphite).
+struct AppSurfacePalette: Equatable, Sendable {
+    let canvas: Color
+    let surface: Color
+    let secondarySurface: Color
+    let primaryText: Color
+    let secondaryText: Color
+    let divider: Color
+    let warmAccent: Color
+
+    static func resolve(colorScheme: ColorScheme) -> AppSurfacePalette {
+        switch colorScheme {
+        case .dark:
+            return AppSurfacePalette(
+                canvas: warmHexColor(0x141210),
+                surface: warmHexColor(0x1E1B18),
+                secondarySurface: warmHexColor(0x282420),
+                primaryText: warmHexColor(0xF5F2EC),
+                secondaryText: warmHexColor(0xA8A29E),
+                divider: warmHexColor(0xF5F2EC, opacity: 0.08),
+                warmAccent: warmHexColor(0xE8A849)
+            )
+        default:
+            return AppSurfacePalette(
+                canvas: warmHexColor(0xFBF9F5),
+                surface: warmHexColor(0xFFFFFF),
+                secondarySurface: warmHexColor(0xF3EFE8),
+                primaryText: warmHexColor(0x1C1917),
+                secondaryText: warmHexColor(0x78716C),
+                divider: warmHexColor(0x1C1917, opacity: 0.06),
+                warmAccent: warmHexColor(0xDF9424)
+            )
+        }
+    }
+}
+
 /// Визуальная палитра карточки и детального экрана, привязанная к HabitThemeToken.
 struct HabitPalette: Equatable, Sendable {
     let cardBackground: Color
@@ -60,51 +115,51 @@ struct HabitPalette: Equatable, Sendable {
         switch token {
         case .amber:
             return HabitPalette(
-                cardBackground: Color(red: 0.99, green: 0.95, blue: 0.86),
-                detailBackground: Color(red: 0.99, green: 0.96, blue: 0.89),
-                subCardBackground: Color(red: 0.97, green: 0.91, blue: 0.77),
-                accent: Color(red: 0.89, green: 0.61, blue: 0.16),
-                mutedCircle: Color(red: 0.96, green: 0.89, blue: 0.73)
+                cardBackground: warmHexColor(0xFDF3DC),
+                detailBackground: warmHexColor(0xFCF6E8),
+                subCardBackground: warmHexColor(0xF7E6C1),
+                accent: warmHexColor(0xDF9424),
+                mutedCircle: warmHexColor(0xF3DFB4)
             )
         case .blue:
             return HabitPalette(
-                cardBackground: Color(red: 0.91, green: 0.95, blue: 1.0),
-                detailBackground: Color(red: 0.93, green: 0.96, blue: 1.0),
-                subCardBackground: Color(red: 0.84, green: 0.91, blue: 0.99),
-                accent: Color(red: 0.25, green: 0.54, blue: 0.95),
-                mutedCircle: Color(red: 0.82, green: 0.90, blue: 0.98)
+                cardBackground: warmHexColor(0xEAF3FF),
+                detailBackground: warmHexColor(0xF2F7FF),
+                subCardBackground: warmHexColor(0xD9E9FF),
+                accent: warmHexColor(0x3D7EE6),
+                mutedCircle: warmHexColor(0xD4E5FC)
             )
         case .violet:
             return HabitPalette(
-                cardBackground: Color(red: 0.95, green: 0.92, blue: 1.0),
-                detailBackground: Color(red: 0.96, green: 0.94, blue: 1.0),
-                subCardBackground: Color(red: 0.90, green: 0.85, blue: 0.99),
-                accent: Color(red: 0.52, green: 0.34, blue: 0.94),
-                mutedCircle: Color(red: 0.88, green: 0.83, blue: 0.98)
+                cardBackground: warmHexColor(0xF3ECFF),
+                detailBackground: warmHexColor(0xF7F3FF),
+                subCardBackground: warmHexColor(0xE6DAFC),
+                accent: warmHexColor(0x7D56DB),
+                mutedCircle: warmHexColor(0xE2D4FA)
             )
         case .mint:
             return HabitPalette(
-                cardBackground: Color(red: 0.90, green: 0.97, blue: 0.93),
-                detailBackground: Color(red: 0.92, green: 0.98, blue: 0.95),
-                subCardBackground: Color(red: 0.82, green: 0.94, blue: 0.87),
-                accent: Color(red: 0.16, green: 0.65, blue: 0.44),
-                mutedCircle: Color(red: 0.80, green: 0.92, blue: 0.85)
+                cardBackground: warmHexColor(0xE8F6EE),
+                detailBackground: warmHexColor(0xF0FAF4),
+                subCardBackground: warmHexColor(0xD3ECDD),
+                accent: warmHexColor(0x2E9669),
+                mutedCircle: warmHexColor(0xCDE8D8)
             )
         case .coral:
             return HabitPalette(
-                cardBackground: Color(red: 1.0, green: 0.93, blue: 0.92),
-                detailBackground: Color(red: 1.0, green: 0.95, blue: 0.94),
-                subCardBackground: Color(red: 0.99, green: 0.86, blue: 0.84),
-                accent: Color(red: 0.91, green: 0.37, blue: 0.34),
-                mutedCircle: Color(red: 0.98, green: 0.84, blue: 0.82)
+                cardBackground: warmHexColor(0xFFEEEB),
+                detailBackground: warmHexColor(0xFFF4F2),
+                subCardBackground: warmHexColor(0xFCDAD4),
+                accent: warmHexColor(0xD95C52),
+                mutedCircle: warmHexColor(0xFAD4CD)
             )
         case .indigo:
             return HabitPalette(
-                cardBackground: Color(red: 0.92, green: 0.93, blue: 0.99),
-                detailBackground: Color(red: 0.94, green: 0.95, blue: 1.0),
-                subCardBackground: Color(red: 0.85, green: 0.87, blue: 0.98),
-                accent: Color(red: 0.34, green: 0.39, blue: 0.88),
-                mutedCircle: Color(red: 0.83, green: 0.85, blue: 0.96)
+                cardBackground: warmHexColor(0xECEFFE),
+                detailBackground: warmHexColor(0xF3F5FF),
+                subCardBackground: warmHexColor(0xDBE1FC),
+                accent: warmHexColor(0x5562D6),
+                mutedCircle: warmHexColor(0xD6DCFA)
             )
         }
     }
@@ -113,52 +168,59 @@ struct HabitPalette: Equatable, Sendable {
         switch token {
         case .amber:
             return HabitPalette(
-                cardBackground: Color(red: 0.18, green: 0.16, blue: 0.12),
-                detailBackground: Color(red: 0.13, green: 0.11, blue: 0.09),
-                subCardBackground: Color(red: 0.24, green: 0.21, blue: 0.15),
-                accent: Color(red: 0.93, green: 0.65, blue: 0.20),
-                mutedCircle: Color(red: 0.29, green: 0.25, blue: 0.18)
+                cardBackground: warmHexColor(0x262017),
+                detailBackground: warmHexColor(0x1A1610),
+                subCardBackground: warmHexColor(0x32291D),
+                accent: warmHexColor(0xE8A849),
+                mutedCircle: warmHexColor(0x3A3022)
             )
         case .blue:
             return HabitPalette(
-                cardBackground: Color(red: 0.12, green: 0.16, blue: 0.21),
-                detailBackground: Color(red: 0.09, green: 0.12, blue: 0.16),
-                subCardBackground: Color(red: 0.17, green: 0.22, blue: 0.29),
-                accent: Color(red: 0.36, green: 0.64, blue: 0.99),
-                mutedCircle: Color(red: 0.22, green: 0.28, blue: 0.36)
+                cardBackground: warmHexColor(0x171F2A),
+                detailBackground: warmHexColor(0x11161E),
+                subCardBackground: warmHexColor(0x202B3A),
+                accent: warmHexColor(0x5C9AE8),
+                mutedCircle: warmHexColor(0x273446)
             )
         case .violet:
             return HabitPalette(
-                cardBackground: Color(red: 0.16, green: 0.14, blue: 0.21),
-                detailBackground: Color(red: 0.12, green: 0.10, blue: 0.16),
-                subCardBackground: Color(red: 0.22, green: 0.19, blue: 0.29),
-                accent: Color(red: 0.64, green: 0.48, blue: 0.98),
-                mutedCircle: Color(red: 0.27, green: 0.24, blue: 0.36)
+                cardBackground: warmHexColor(0x211A2B),
+                detailBackground: warmHexColor(0x17121E),
+                subCardBackground: warmHexColor(0x2C233A),
+                accent: warmHexColor(0x9B7CE8),
+                mutedCircle: warmHexColor(0x352A45)
             )
         case .mint:
             return HabitPalette(
-                cardBackground: Color(red: 0.11, green: 0.18, blue: 0.15),
-                detailBackground: Color(red: 0.08, green: 0.13, blue: 0.11),
-                subCardBackground: Color(red: 0.15, green: 0.24, blue: 0.20),
-                accent: Color(red: 0.24, green: 0.76, blue: 0.54),
-                mutedCircle: Color(red: 0.20, green: 0.30, blue: 0.26)
+                cardBackground: warmHexColor(0x16241E),
+                detailBackground: warmHexColor(0x101A16),
+                subCardBackground: warmHexColor(0x1E3229),
+                accent: warmHexColor(0x43AD7F),
+                mutedCircle: warmHexColor(0x263D33)
             )
         case .coral:
             return HabitPalette(
-                cardBackground: Color(red: 0.20, green: 0.13, blue: 0.13),
-                detailBackground: Color(red: 0.14, green: 0.10, blue: 0.10),
-                subCardBackground: Color(red: 0.26, green: 0.18, blue: 0.18),
-                accent: Color(red: 0.96, green: 0.46, blue: 0.43),
-                mutedCircle: Color(red: 0.32, green: 0.22, blue: 0.22)
+                cardBackground: warmHexColor(0x291B19),
+                detailBackground: warmHexColor(0x1C1312),
+                subCardBackground: warmHexColor(0x372421),
+                accent: warmHexColor(0xE0746A),
+                mutedCircle: warmHexColor(0x422B28)
             )
         case .indigo:
             return HabitPalette(
-                cardBackground: Color(red: 0.14, green: 0.15, blue: 0.22),
-                detailBackground: Color(red: 0.10, green: 0.11, blue: 0.16),
-                subCardBackground: Color(red: 0.19, green: 0.20, blue: 0.30),
-                accent: Color(red: 0.48, green: 0.53, blue: 0.96),
-                mutedCircle: Color(red: 0.24, green: 0.26, blue: 0.37)
+                cardBackground: warmHexColor(0x1A1D2C),
+                detailBackground: warmHexColor(0x12141F),
+                subCardBackground: warmHexColor(0x24283D),
+                accent: warmHexColor(0x7883E6),
+                mutedCircle: warmHexColor(0x2D324A)
             )
         }
     }
+}
+
+private func warmHexColor(_ hex: UInt32, opacity: Double = 1.0) -> Color {
+    let red = Double((hex >> 16) & 0xFF) / 255.0
+    let green = Double((hex >> 8) & 0xFF) / 255.0
+    let blue = Double(hex & 0xFF) / 255.0
+    return Color(red: red, green: green, blue: blue).opacity(opacity)
 }
