@@ -24,12 +24,14 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Resources
     scheme:
       testTargets:
         - HabitCalendarTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.test.habitcalendar.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: "Привычки"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

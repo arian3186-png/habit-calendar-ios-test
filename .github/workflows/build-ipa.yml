@@ -12,7 +12,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -20,6 +20,9 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Generate AppIcon PNG
+        run: python3 scripts/ensure_app_icon.py
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -35,7 +38,7 @@ jobs:
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
 
       - name: Run unit tests
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           xcodebuild test \
             -project HabitCalendar.xcodeproj \
@@ -60,6 +63,7 @@ jobs:
 
       - name: Package unsigned IPA
         run: |
+          rm -f HabitCalendar_unsigned.ipa
           mkdir -p Payload
           cp -r "build/HabitCalendar.xcarchive/Products/Applications/HabitCalendar.app" Payload/
           zip -r HabitCalendar_unsigned.ipa Payload
