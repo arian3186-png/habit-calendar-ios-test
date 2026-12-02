@@ -2,8 +2,25 @@ import SwiftData
 import XCTest
 @testable import HabitCalendar
 
-fileprivate struct StubClock: ClockProviding {
-    let now: Date
+fileprivate final class MutableClock: ClockProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentDate: Date
+
+    init(now: Date) {
+        self.currentDate = now
+    }
+
+    var now: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentDate
+    }
+
+    func setNow(_ newDate: Date) {
+        lock.lock()
+        defer { lock.unlock() }
+        currentDate = newDate
+    }
 }
 
 @MainActor
@@ -32,6 +49,7 @@ final class HabitDetailViewModelTests: XCTestCase {
     private struct TestFixture {
         let modelContainer: ModelContainer
         let repository: SwiftDataHabitRepository
+        let clock: MutableClock
         let haptics: SpyHaptics
         let appContainer: AppContainer
         let referenceDay: DayKey
@@ -135,7 +153,7 @@ final class HabitDetailViewModelTests: XCTestCase {
         )
     }
 
-    func testToggleOrIncrementCounterCyclesThroughTargetAndResets() throws {
+    func testToggleOrIncrementCounterIncrementsWithoutResetAndCapsAtMax() throws {
         let oct21 = DayKey(year: 2026, month: 10, day: 21)
         let fixture = try makeFixture(referenceDay: oct21)
 
@@ -171,12 +189,30 @@ final class HabitDetailViewModelTests: XCTestCase {
             true
         )
 
-        // При значении >= target следующее нажатие сбрасывает день в 0
+        // В v1.1 при значении >= target следующее нажатие продолжает +1 и не сбрасывает день в 0.
         viewModel.toggleOrIncrement(dayKey: oct21)
-        XCTAssertEqual(viewModel.todayValue, 0)
-        XCTAssertEqual(viewModel.todayCounterText, "0 / 3 стр")
+        XCTAssertEqual(viewModel.todayValue, 4)
+        XCTAssertEqual(viewModel.todayCounterText, "4 / 3 стр")
         XCTAssertEqual(fixture.haptics.impactLightCount, 3)
-        XCTAssertTrue(try fixture.repository.fetchEntries(for: habit.id).isEmpty)
+        XCTAssertEqual(fixture.haptics.notifySuccessCount, 1)
+        XCTAssertEqual(
+            try fixture.repository.fetchEntries(for: habit.id).first(where: { $0.dayKey == oct21 })?.value,
+            4
+        )
+
+        // Ограничение сверху на 9999.
+        try fixture.repository.upsertEntry(habitID: habit.id, dayKey: oct21, value: 9999)
+        viewModel.load()
+        let revisionAtMax = fixture.appContainer.dataRevision
+        let impactBeforeMaxTap = fixture.haptics.impactLightCount
+        let successBeforeMaxTap = fixture.haptics.notifySuccessCount
+
+        viewModel.toggleOrIncrement(dayKey: oct21)
+
+        XCTAssertEqual(viewModel.todayValue, 9999)
+        XCTAssertEqual(fixture.appContainer.dataRevision, revisionAtMax)
+        XCTAssertEqual(fixture.haptics.impactLightCount, impactBeforeMaxTap)
+        XCTAssertEqual(fixture.haptics.notifySuccessCount, successBeforeMaxTap)
     }
 
     func testToggleOrIncrementIgnoresFutureDays() throws {
@@ -338,6 +374,231 @@ final class HabitDetailViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.bestStreakText, "Рекорд: 3 дня")
     }
 
+    func testHandleDayTapOnCounterHabitSelectsFirstThenIncrements() throws {
+        let oct19 = DayKey(year: 2026, month: 10, day: 19)
+        let oct21 = DayKey(year: 2026, month: 10, day: 21)
+        let fixture = try makeFixture(referenceDay: oct21)
+
+        let habit = Habit(
+            title: "Отжимания",
+            emoji: "🔥",
+            theme: .coral,
+            goalType: .counter(target: 5, unit: "раз"),
+            schedule: .daily,
+            createdAt: DayKey(year: 2026, month: 10, day: 1)
+        )
+        try fixture.repository.saveHabit(habit)
+
+        let viewModel = HabitDetailViewModel(habitID: habit.id, container: fixture.appContainer)
+        viewModel.load()
+        XCTAssertEqual(viewModel.selectedDayForCounter, oct21)
+
+        // Первое нажатие на другой день только выбирает его без изменения значения.
+        viewModel.handleDayTap(oct19)
+        XCTAssertEqual(viewModel.selectedDayForCounter, oct19)
+        XCTAssertEqual(viewModel.activeSelectedDay, oct19)
+        XCTAssertEqual(viewModel.selectedDayValue, 0)
+        XCTAssertEqual(fixture.haptics.selectionChangedCount, 1)
+        XCTAssertEqual(fixture.haptics.impactLightCount, 0)
+        XCTAssertTrue(try fixture.repository.fetchEntries(for: habit.id).isEmpty)
+
+        // Повторное нажатие на уже выбранный день увеличивает счётчик на +1.
+        viewModel.handleDayTap(oct19)
+        XCTAssertEqual(viewModel.selectedDayForCounter, oct19)
+        XCTAssertEqual(viewModel.selectedDayValue, 1)
+        XCTAssertEqual(fixture.haptics.impactLightCount, 1)
+        XCTAssertEqual(
+            try fixture.repository.fetchEntries(for: habit.id).first(where: { $0.dayKey == oct19 })?.value,
+            1
+        )
+
+        // Третье нажатие продолжает инкремент.
+        viewModel.handleDayTap(oct19)
+        XCTAssertEqual(viewModel.selectedDayValue, 2)
+
+        // Нажатие на другой день (сегодня) переключает выбор, не меняя сегодняшнее значение.
+        viewModel.handleDayTap(oct21)
+        XCTAssertEqual(viewModel.selectedDayForCounter, oct21)
+        XCTAssertEqual(viewModel.todayValue, 0)
+        XCTAssertEqual(viewModel.selectedDayValue, 0)
+        XCTAssertEqual(fixture.haptics.selectionChangedCount, 2)
+    }
+
+    func testSelectDayAdjustCompleteResetAndHeaderText() throws {
+        let oct18 = DayKey(year: 2026, month: 10, day: 18)
+        let oct20 = DayKey(year: 2026, month: 10, day: 20)
+        let oct21 = DayKey(year: 2026, month: 10, day: 21)
+        let oct22 = DayKey(year: 2026, month: 10, day: 22)
+        let fixture = try makeFixture(referenceDay: oct21)
+
+        let habit = Habit(
+            title: "Пить воду",
+            emoji: "💧",
+            theme: .mint,
+            goalType: .counter(target: 5, unit: "стак"),
+            schedule: .daily,
+            createdAt: DayKey(year: 2026, month: 10, day: 1)
+        )
+        try fixture.repository.saveHabit(habit)
+
+        let viewModel = HabitDetailViewModel(habitID: habit.id, container: fixture.appContainer)
+        viewModel.load()
+
+        XCTAssertEqual(viewModel.selectedDayHeaderText, "Сегодня")
+        XCTAssertTrue(viewModel.isSelectedDayToday)
+
+        // Будущий день игнорируется.
+        viewModel.selectDay(oct22)
+        XCTAssertEqual(viewModel.activeSelectedDay, oct21)
+        XCTAssertEqual(viewModel.selectedDayHeaderText, "Сегодня")
+
+        // Вчерашний день.
+        viewModel.selectDay(oct20)
+        XCTAssertEqual(viewModel.activeSelectedDay, oct20)
+        XCTAssertEqual(viewModel.selectedDayHeaderText, "Вчера")
+        XCTAssertFalse(viewModel.isSelectedDayToday)
+
+        // Более ранний день отображает дату.
+        viewModel.selectDay(oct18)
+        XCTAssertEqual(viewModel.activeSelectedDay, oct18)
+        XCTAssertEqual(
+            viewModel.selectedDayHeaderText,
+            fixture.appContainer.calendarEngine.dayMonthTitle(for: oct18)
+        )
+        XCTAssertNotEqual(viewModel.selectedDayHeaderText, "Сегодня")
+        XCTAssertNotEqual(viewModel.selectedDayHeaderText, "Вчера")
+
+        // Изменение значения для выбранного дня.
+        viewModel.adjustSelectedDay(delta: 2)
+        XCTAssertEqual(viewModel.selectedDayValue, 2)
+        XCTAssertEqual(viewModel.selectedDayCounterText, "2 / 5 стак")
+        XCTAssertFalse(viewModel.isSelectedDayCompleted)
+        XCTAssertEqual(viewModel.todayValue, 0)
+
+        viewModel.adjustSelectedDay(delta: -5)
+        XCTAssertEqual(viewModel.selectedDayValue, 0)
+
+        // Доведение до цели и защита от уменьшения сверх цели.
+        viewModel.completeSelectedDay()
+        XCTAssertEqual(viewModel.selectedDayValue, 5)
+        XCTAssertTrue(viewModel.isSelectedDayCompleted)
+
+        viewModel.adjustSelectedDay(delta: 2)
+        XCTAssertEqual(viewModel.selectedDayValue, 7)
+        let revisionBeforeCompleteNoOp = fixture.appContainer.dataRevision
+        viewModel.completeSelectedDay()
+        XCTAssertEqual(viewModel.selectedDayValue, 7)
+        XCTAssertEqual(fixture.appContainer.dataRevision, revisionBeforeCompleteNoOp)
+
+        // Сброс выбранного дня в 0.
+        viewModel.resetSelectedDay()
+        XCTAssertEqual(viewModel.selectedDayValue, 0)
+        XCTAssertFalse(viewModel.isSelectedDayCompleted)
+        XCTAssertNil(
+            try fixture.repository.fetchEntries(for: habit.id).first(where: { $0.dayKey == oct18 })
+        )
+
+        // Возврат выбора на сегодня.
+        viewModel.selectToday()
+        XCTAssertEqual(viewModel.activeSelectedDay, oct21)
+        XCTAssertEqual(viewModel.selectedDayHeaderText, "Сегодня")
+    }
+
+    func testQuickCounterIncrementsForTargets() throws {
+        let oct21 = DayKey(year: 2026, month: 10, day: 21)
+        let fixture = try makeFixture(referenceDay: oct21)
+
+        let target3Habit = Habit(
+            title: "Подходы",
+            emoji: "💪",
+            theme: .amber,
+            goalType: .counter(target: 3, unit: "раз"),
+            createdAt: oct21
+        )
+        let target8Habit = Habit(
+            title: "Вода",
+            emoji: "💧",
+            theme: .mint,
+            goalType: .counter(target: 8, unit: "стак"),
+            createdAt: oct21
+        )
+        let target20Habit = Habit(
+            title: "Чтение",
+            emoji: "📖",
+            theme: .blue,
+            goalType: .counter(target: 20, unit: "стр"),
+            createdAt: oct21
+        )
+        let binaryHabit = Habit(
+            title: "Медитация",
+            emoji: "🧘",
+            theme: .violet,
+            goalType: .binary,
+            createdAt: oct21
+        )
+
+        try fixture.repository.saveHabit(target3Habit)
+        try fixture.repository.saveHabit(target8Habit)
+        try fixture.repository.saveHabit(target20Habit)
+        try fixture.repository.saveHabit(binaryHabit)
+
+        let vm3 = HabitDetailViewModel(habitID: target3Habit.id, container: fixture.appContainer)
+        vm3.load()
+        XCTAssertEqual(vm3.quickCounterIncrements, [1])
+
+        let vm8 = HabitDetailViewModel(habitID: target8Habit.id, container: fixture.appContainer)
+        vm8.load()
+        XCTAssertEqual(vm8.quickCounterIncrements, [1, 5])
+
+        let vm20 = HabitDetailViewModel(habitID: target20Habit.id, container: fixture.appContainer)
+        vm20.load()
+        XCTAssertEqual(vm20.quickCounterIncrements, [1, 5, 10])
+
+        let vmBinary = HabitDetailViewModel(habitID: binaryHabit.id, container: fixture.appContainer)
+        vmBinary.load()
+        XCTAssertEqual(vmBinary.quickCounterIncrements, [1])
+    }
+
+    func testSyncIfNeededSkipsRedundantLoadAndReloadsOnDayChange() throws {
+        let oct21 = DayKey(year: 2026, month: 10, day: 21)
+        let nov01 = DayKey(year: 2026, month: 11, day: 1)
+        let fixture = try makeFixture(referenceDay: oct21)
+
+        let habit = Habit(
+            title: "Зарядка",
+            emoji: "💪",
+            theme: .amber,
+            goalType: .binary,
+            schedule: .daily,
+            createdAt: DayKey(year: 2026, month: 10, day: 1)
+        )
+        try fixture.repository.saveHabit(habit)
+
+        let viewModel = HabitDetailViewModel(habitID: habit.id, container: fixture.appContainer)
+        viewModel.load()
+        XCTAssertTrue(viewModel.hasLoaded)
+        XCTAssertEqual(viewModel.todayValue, 0)
+        XCTAssertEqual(viewModel.displayedMonth, 10)
+
+        // Записываем изменение напрямую в репозиторий БЕЗ notifyDataChanged -> syncIfNeeded пропускает повторную загрузку.
+        try fixture.repository.upsertEntry(habitID: habit.id, dayKey: oct21, value: 1)
+        viewModel.syncIfNeeded()
+        XCTAssertEqual(viewModel.todayValue, 0)
+
+        // После notifyDataChanged syncIfNeeded перечитывает данные.
+        fixture.appContainer.notifyDataChanged()
+        viewModel.syncIfNeeded()
+        XCTAssertEqual(viewModel.todayValue, 1)
+
+        // При смене календарного дня (и месяца) syncIfNeeded перезагружает состояние без изменения dataRevision.
+        fixture.clock.setNow(fixture.appContainer.calendarEngine.noonDate(for: nov01))
+        viewModel.syncIfNeeded()
+        XCTAssertEqual(viewModel.displayedYear, 2026)
+        XCTAssertEqual(viewModel.displayedMonth, 11)
+        XCTAssertEqual(viewModel.selectedDayForCounter, nov01)
+        XCTAssertEqual(viewModel.todayValue, 0)
+    }
+
     // MARK: - Helpers
 
     private func makeFixture(referenceDay: DayKey) throws -> TestFixture {
@@ -354,7 +615,7 @@ final class HabitDetailViewModelTests: XCTestCase {
                 locale: Locale(identifier: "ru_RU")
             )
         )
-        let clock = StubClock(now: calendarEngine.noonDate(for: referenceDay))
+        let clock = MutableClock(now: calendarEngine.noonDate(for: referenceDay))
         let haptics = SpyHaptics()
         let appContainer = AppContainer(
             modelContainer: modelContainer,
@@ -368,6 +629,7 @@ final class HabitDetailViewModelTests: XCTestCase {
         return TestFixture(
             modelContainer: modelContainer,
             repository: repository,
+            clock: clock,
             haptics: haptics,
             appContainer: appContainer,
             referenceDay: referenceDay

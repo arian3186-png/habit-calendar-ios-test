@@ -50,13 +50,25 @@ final class SettingsViewModelTests: XCTestCase {
         let modelContainer: ModelContainer
         let repository: SwiftDataHabitRepository
         let notifications: MockNotificationService
+        let userDefaults: UserDefaults
         let appContainer: AppContainer
         let viewModel: SettingsViewModel
     }
 
+    private func makeIsolatedUserDefaults() throws -> UserDefaults {
+        let suiteName = "SettingsViewModelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        }
+        return defaults
+    }
+
     private func makeSUT(
+        referenceDay: DayKey = DayKey(year: 2026, month: 10, day: 21),
         notificationStatus: NotificationAuthStatus = .notDetermined,
-        requestAuthorizationResult: Bool = true
+        requestAuthorizationResult: Bool = true,
+        userDefaults: UserDefaults? = nil
     ) throws -> SUT {
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
         let modelContainer = try ModelContainer(
@@ -70,24 +82,27 @@ final class SettingsViewModelTests: XCTestCase {
                 locale: Locale(identifier: "ru_RU")
             )
         )
-        let fixedDate = engine.noonDate(for: DayKey(year: 2026, month: 10, day: 21))
+        let fixedDate = engine.noonDate(for: referenceDay)
         let notifications = MockNotificationService(
             status: notificationStatus,
             requestAuthorizationResult: requestAuthorizationResult
         )
+        let defaults = try userDefaults ?? makeIsolatedUserDefaults()
         let appContainer = AppContainer(
             modelContainer: modelContainer,
             swiftDataRepository: repository,
             calendarEngine: engine,
             clock: FixedClock(now: fixedDate),
             notifications: notifications,
-            haptics: NoOpHapticService()
+            haptics: NoOpHapticService(),
+            userDefaults: defaults
         )
         let viewModel = SettingsViewModel(container: appContainer)
         return SUT(
             modelContainer: modelContainer,
             repository: repository,
             notifications: notifications,
+            userDefaults: defaults,
             appContainer: appContainer,
             viewModel: viewModel
         )
@@ -344,5 +359,201 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(sut.viewModel.notificationStatus, .authorized)
         let syncCalls = await sut.notifications.syncAllCalls
         XCTAssertEqual(syncCalls, [[habit]])
+    }
+
+    func testTwoStepConfirmedImportPrepareCancelAndConfirm() async throws {
+        let sut = try makeSUT()
+        let day1 = DayKey(year: 2026, month: 10, day: 18)
+        let day2 = DayKey(year: 2026, month: 10, day: 19)
+
+        let existing = Habit(
+            title: "Текущая привычка",
+            emoji: "✨",
+            theme: .amber,
+            createdAt: day1,
+            isArchived: false,
+            sortOrder: 0
+        )
+        try sut.repository.saveHabit(existing)
+        await sut.viewModel.load()
+        XCTAssertEqual(sut.viewModel.activeCount, 1)
+        XCTAssertEqual(sut.viewModel.archivedCount, 0)
+
+        let importedActive = Habit(
+            title: "Чтение",
+            emoji: "📖",
+            theme: .blue,
+            goalType: .counter(target: 20, unit: "стр"),
+            createdAt: day1,
+            isArchived: false,
+            sortOrder: 0
+        )
+        let importedArchived = Habit(
+            title: "Архивная цель",
+            emoji: "📦",
+            theme: .violet,
+            createdAt: day1,
+            isArchived: true,
+            sortOrder: 1
+        )
+        let snapshot = HabitBackupSnapshot(
+            exportedAt: Date(timeIntervalSince1970: 1_792_584_000),
+            habits: [importedActive, importedArchived],
+            entries: [
+                HabitEntry(habitID: importedActive.id, dayKey: day1, value: 10),
+                HabitEntry(habitID: importedActive.id, dayKey: day2, value: 20),
+                HabitEntry(habitID: importedArchived.id, dayKey: day1, value: 1)
+            ]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let backupData = try encoder.encode(snapshot)
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("two-step-backup-\(UUID().uuidString).json")
+        try backupData.write(to: tempURL, options: .atomic)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+
+        // Шаг 1: prepareImport проверяет файл и заполняет pendingImport БЕЗ изменения репозитория.
+        await sut.viewModel.prepareImport(from: tempURL)
+
+        let pending = try XCTUnwrap(sut.viewModel.pendingImport)
+        XCTAssertEqual(pending.habitsCount, 2)
+        XCTAssertEqual(pending.entriesCount, 3)
+        XCTAssertTrue(sut.viewModel.isShowingImportConfirmation)
+        XCTAssertEqual(try sut.repository.fetchHabits(includeArchived: true), [existing])
+        XCTAssertEqual(sut.viewModel.activeCount, 1)
+        XCTAssertEqual(sut.viewModel.archivedCount, 0)
+
+        // Шаг 2: отмена оставляет существующие данные нетронутыми.
+        sut.viewModel.cancelPendingImport()
+        XCTAssertNil(sut.viewModel.pendingImport)
+        XCTAssertFalse(sut.viewModel.isShowingImportConfirmation)
+        XCTAssertEqual(try sut.repository.fetchHabits(includeArchived: true), [existing])
+        XCTAssertEqual(sut.viewModel.activeCount, 1)
+        XCTAssertEqual(sut.viewModel.archivedCount, 0)
+
+        // Шаг 3: подтверждение заменяет данные и обновляет счётчики.
+        await sut.viewModel.prepareImport(from: tempURL)
+        XCTAssertNotNil(sut.viewModel.pendingImport)
+        let revisionBeforeConfirm = sut.appContainer.dataRevision
+
+        await sut.viewModel.confirmPendingImport()
+
+        XCTAssertNil(sut.viewModel.pendingImport)
+        XCTAssertFalse(sut.viewModel.isShowingImportConfirmation)
+        XCTAssertEqual(sut.appContainer.dataRevision, revisionBeforeConfirm + 1)
+        XCTAssertEqual(sut.viewModel.activeCount, 1)
+        XCTAssertEqual(sut.viewModel.archivedCount, 1)
+        XCTAssertEqual(
+            try sut.repository.fetchHabits(includeArchived: true),
+            [importedActive, importedArchived]
+        )
+        XCTAssertEqual(try sut.repository.fetchAllEntries().count, 3)
+        XCTAssertEqual(sut.viewModel.statusAlertTitle, "Импорт завершён")
+        XCTAssertEqual(sut.viewModel.statusAlertMessage, "Восстановлено привычек: 2, отметок: 3.")
+    }
+
+    func testAppearanceModeUpdatesContainerAndPersistsToIsolatedUserDefaults() throws {
+        let isolatedDefaults = try makeIsolatedUserDefaults()
+        let sut = try makeSUT(userDefaults: isolatedDefaults)
+
+        XCTAssertEqual(sut.viewModel.appearanceMode, .system)
+        XCTAssertEqual(sut.appContainer.appearanceMode, .system)
+
+        sut.viewModel.appearanceMode = .dark
+        XCTAssertEqual(sut.appContainer.appearanceMode, .dark)
+        XCTAssertEqual(
+            isolatedDefaults.string(forKey: AppAppearanceMode.storageKey),
+            AppAppearanceMode.dark.rawValue
+        )
+
+        // Пересозданный контейнер с тем же UserDefaults восстанавливает сохранённую тему.
+        let reloadedSUT = try makeSUT(userDefaults: isolatedDefaults)
+        XCTAssertEqual(reloadedSUT.appContainer.appearanceMode, .dark)
+        XCTAssertEqual(reloadedSUT.viewModel.appearanceMode, .dark)
+
+        reloadedSUT.viewModel.appearanceMode = .light
+        XCTAssertEqual(
+            isolatedDefaults.string(forKey: AppAppearanceMode.storageKey),
+            AppAppearanceMode.light.rawValue
+        )
+    }
+
+    func testHandleExportResultAndImportErrorIgnoreUserCancelled() throws {
+        let sut = try makeSUT()
+
+        sut.viewModel.handleExportResult(.failure(CocoaError(.userCancelled)))
+        XCTAssertNil(sut.viewModel.statusAlertTitle)
+        XCTAssertNil(sut.viewModel.statusAlertMessage)
+
+        sut.viewModel.handleImportError(CocoaError(.userCancelled))
+        XCTAssertNil(sut.viewModel.statusAlertTitle)
+        XCTAssertNil(sut.viewModel.statusAlertMessage)
+
+        let bridgedCancel = NSError(
+            domain: CocoaError.errorDomain,
+            code: CocoaError.userCancelled.rawValue
+        )
+        sut.viewModel.handleExportResult(.failure(bridgedCancel))
+        sut.viewModel.handleImportError(bridgedCancel)
+        XCTAssertNil(sut.viewModel.statusAlertTitle)
+        XCTAssertNil(sut.viewModel.statusAlertMessage)
+
+        // Обычная ошибка экспорта отображает алерт.
+        sut.viewModel.handleExportResult(.failure(CocoaError(.fileWriteNoPermission)))
+        XCTAssertEqual(sut.viewModel.statusAlertTitle, "Ошибка экспорта")
+        XCTAssertNotNil(sut.viewModel.statusAlertMessage)
+
+        sut.viewModel.clearStatusAlert()
+        XCTAssertNil(sut.viewModel.statusAlertTitle)
+
+        // Обычная ошибка импорта отображает алерт.
+        sut.viewModel.handleImportError(CocoaError(.fileReadNoPermission))
+        XCTAssertEqual(sut.viewModel.statusAlertTitle, "Ошибка импорта")
+        XCTAssertNotNil(sut.viewModel.statusAlertMessage)
+
+        // Успешный экспорт очищает документ и показывает подтверждение.
+        sut.viewModel.exportDocument = HabitBackupDocument(data: Data("{}".utf8))
+        sut.viewModel.handleExportResult(.success(URL(fileURLWithPath: "/tmp/backup.json")))
+        XCTAssertNil(sut.viewModel.exportDocument)
+        XCTAssertEqual(sut.viewModel.statusAlertTitle, "Экспорт завершён")
+    }
+
+    func testDefaultExportFilenameFormat() throws {
+        let sutOct = try makeSUT(referenceDay: DayKey(year: 2026, month: 10, day: 21))
+        XCTAssertEqual(sutOct.viewModel.defaultExportFilename, "HabitCalendar-2026-10-21")
+
+        let sutMar = try makeSUT(referenceDay: DayKey(year: 2026, month: 3, day: 5))
+        XCTAssertEqual(sutMar.viewModel.defaultExportFilename, "HabitCalendar-2026-03-05")
+    }
+
+    func testRequestNotificationsDeniedStatusDoesNotSyncReminders() async throws {
+        let sut = try makeSUT(notificationStatus: .notDetermined, requestAuthorizationResult: false)
+        let habit = Habit(
+            title: "Зарядка",
+            emoji: "💪",
+            theme: .amber,
+            reminder: HabitReminder(isEnabled: true, hour: 9, minute: 0),
+            createdAt: DayKey(year: 2026, month: 10, day: 20)
+        )
+        try sut.repository.saveHabit(habit)
+
+        await sut.viewModel.requestNotifications()
+
+        XCTAssertEqual(sut.viewModel.notificationStatus, .denied)
+        let syncCalls = await sut.notifications.syncAllCalls
+        XCTAssertTrue(syncCalls.isEmpty)
+
+        // Повторный вызов при уже отклонённом статусе также не планирует напоминания.
+        let deniedSUT = try makeSUT(notificationStatus: .denied, requestAuthorizationResult: false)
+        await deniedSUT.viewModel.load()
+        XCTAssertEqual(deniedSUT.viewModel.notificationStatus, .denied)
+        await deniedSUT.viewModel.requestNotifications()
+        XCTAssertEqual(deniedSUT.viewModel.notificationStatus, .denied)
+        let deniedSyncCalls = await deniedSUT.notifications.syncAllCalls
+        XCTAssertTrue(deniedSyncCalls.isEmpty)
     }
 }

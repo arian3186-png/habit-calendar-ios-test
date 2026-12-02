@@ -224,4 +224,124 @@ final class SwiftDataHabitRepositoryTests: XCTestCase {
         try seedService.seedIfNeeded(into: repository, referenceDay: referenceDay, calendarEngine: engine)
         XCTAssertTrue(try repository.fetchHabits(includeArchived: true).isEmpty)
     }
+
+    func testFetchHabitByIDReturnsMatchingHabitOrNil() throws {
+        let day = DayKey(year: 2026, month: 10, day: 15)
+        let active = Habit(
+            title: "Зарядка",
+            emoji: "💪",
+            theme: .amber,
+            createdAt: day,
+            isArchived: false,
+            sortOrder: 0
+        )
+        let archived = Habit(
+            title: "Архивная",
+            emoji: "📦",
+            theme: .indigo,
+            createdAt: day,
+            isArchived: true,
+            sortOrder: 1
+        )
+
+        try repository.saveHabit(active)
+        try repository.saveHabit(archived)
+
+        XCTAssertEqual(try repository.fetchHabit(id: active.id), active)
+        XCTAssertEqual(try repository.fetchHabit(id: archived.id), archived)
+        XCTAssertNil(try repository.fetchHabit(id: UUID()))
+    }
+
+    func testSaveHabitsPerformsAtomicBatchReorder() throws {
+        let day = DayKey(year: 2026, month: 10, day: 10)
+        var habitA = Habit(title: "Первая", emoji: "1️⃣", theme: .amber, createdAt: day, sortOrder: 0)
+        var habitB = Habit(title: "Вторая", emoji: "2️⃣", theme: .blue, createdAt: day, sortOrder: 1)
+        var habitC = Habit(title: "Третья", emoji: "3️⃣", theme: .mint, createdAt: day, sortOrder: 2)
+
+        try repository.saveHabits([habitA, habitB, habitC])
+        XCTAssertEqual(try repository.fetchHabits(includeArchived: true), [habitA, habitB, habitC])
+
+        // Пустой пакет не должен менять данные или выбрасывать ошибку.
+        XCTAssertNoThrow(try repository.saveHabits([]))
+
+        habitC.sortOrder = 0
+        habitB.sortOrder = 1
+        habitA.sortOrder = 2
+
+        try repository.saveHabits([habitC, habitB, habitA])
+
+        let reordered = try repository.fetchHabits(includeArchived: true)
+        XCTAssertEqual(reordered, [habitC, habitB, habitA])
+    }
+
+    func testReplaceAllDeduplicatesHabitsAndEntriesAndFiltersInvalidOrOrphanEntries() throws {
+        let day1 = DayKey(year: 2026, month: 10, day: 18)
+        let day2 = DayKey(year: 2026, month: 10, day: 19)
+
+        // Предварительно сохраняем старую привычку, чтобы убедиться в полной замене.
+        let staleHabit = Habit(title: "Старая", emoji: "🧹", theme: .coral, createdAt: day1)
+        try repository.saveHabit(staleHabit)
+        try repository.upsertEntry(habitID: staleHabit.id, dayKey: day1, value: 1)
+
+        let sharedID = UUID()
+        let firstVersion = Habit(
+            id: sharedID,
+            title: "Чтение (старое)",
+            emoji: "📖",
+            theme: .blue,
+            goalType: .counter(target: 20, unit: "стр"),
+            createdAt: day1,
+            sortOrder: 0
+        )
+        let latestVersion = Habit(
+            id: sharedID,
+            title: "Чтение (актуальное)",
+            emoji: "📚",
+            theme: .violet,
+            goalType: .counter(target: 25, unit: "стр"),
+            createdAt: day1,
+            sortOrder: 0
+        )
+        let secondHabit = Habit(
+            title: "Вода",
+            emoji: "💧",
+            theme: .mint,
+            goalType: .counter(target: 8, unit: "стак"),
+            createdAt: day1,
+            sortOrder: 1
+        )
+
+        let orphanHabitID = UUID()
+        let entries: [HabitEntry] = [
+            // Дубликат (sharedID, day1): 5 -> 18 -> 12, должно остаться максимальное значение 18.
+            HabitEntry(habitID: sharedID, dayKey: day1, value: 5),
+            HabitEntry(habitID: sharedID, dayKey: day1, value: 18),
+            HabitEntry(habitID: sharedID, dayKey: day1, value: 12),
+            // Нулевое и отрицательное (сжимается в 0) значения должны игнорироваться.
+            HabitEntry(habitID: sharedID, dayKey: day2, value: 0),
+            HabitEntry(habitID: secondHabit.id, dayKey: day2, value: -3),
+            // Валидная запись для второй привычки.
+            HabitEntry(habitID: secondHabit.id, dayKey: day1, value: 8),
+            // Запись-сирота без соответствующей привычки.
+            HabitEntry(habitID: orphanHabitID, dayKey: day1, value: 1)
+        ]
+
+        try repository.replaceAll(habits: [firstVersion, secondHabit, latestVersion], entries: entries)
+
+        let storedHabits = try repository.fetchHabits(includeArchived: true)
+        XCTAssertEqual(storedHabits, [latestVersion, secondHabit])
+
+        let storedEntries = try repository.fetchAllEntries()
+        XCTAssertEqual(storedEntries.count, 2)
+
+        let firstHabitEntries = try repository.fetchEntries(for: sharedID)
+        XCTAssertEqual(firstHabitEntries.count, 1)
+        XCTAssertEqual(firstHabitEntries.first?.dayKey, day1)
+        XCTAssertEqual(firstHabitEntries.first?.value, 18)
+
+        let secondHabitEntries = try repository.fetchEntries(for: secondHabit.id)
+        XCTAssertEqual(secondHabitEntries.count, 1)
+        XCTAssertEqual(secondHabitEntries.first?.dayKey, day1)
+        XCTAssertEqual(secondHabitEntries.first?.value, 8)
+    }
 }
