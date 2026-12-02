@@ -2,11 +2,13 @@ import SwiftUI
 
 /// Анимированное круговое кольцо прогресса.
 struct ProgressRingView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let progress: Double
     let lineWidth: CGFloat
     let accentColor: Color
-    let trackColor: Color
     let size: CGFloat
+    private let customTrackColor: Color?
 
     init(
         progress: Double,
@@ -18,8 +20,12 @@ struct ProgressRingView: View {
         self.progress = progress
         self.lineWidth = lineWidth
         self.accentColor = accentColor
-        self.trackColor = trackColor ?? accentColor.opacity(0.2)
+        self.customTrackColor = trackColor
         self.size = size
+    }
+
+    var trackColor: Color {
+        customTrackColor ?? accentColor.opacity(colorScheme == .dark ? 0.24 : 0.20)
     }
 
     private var clampedProgress: Double {
@@ -49,22 +55,38 @@ struct ProgressRingView: View {
     }
 }
 
-#Preview {
-    HStack(spacing: 24) {
-        ProgressRingView(
-            progress: 0.72,
-            lineWidth: 8,
-            accentColor: HabitPalette.resolve(.amber).accent,
-            trackColor: HabitPalette.resolve(.amber).accent.opacity(0.2),
-            size: 118
-        )
-        ProgressRingView(
-            progress: 0,
-            lineWidth: 8,
-            accentColor: HabitPalette.resolve(.blue).accent,
-            trackColor: HabitPalette.resolve(.blue).accent.opacity(0.2),
-            size: 80
-        )
+private struct ProgressRingPreviewGallery: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let amberPalette = HabitPalette.resolve(.amber, colorScheme: colorScheme)
+        let bluePalette = HabitPalette.resolve(.blue, colorScheme: colorScheme)
+
+        HStack(spacing: 24) {
+            ProgressRingView(
+                progress: 0.72,
+                lineWidth: 8,
+                accentColor: amberPalette.accent,
+                size: 118
+            )
+            ProgressRingView(
+                progress: 0,
+                lineWidth: 8,
+                accentColor: bluePalette.accent,
+                size: 80
+            )
+        }
+        .padding()
+        .background(Color(.systemBackground))
     }
-    .padding()
+}
+
+#Preview("Светлая тема") {
+    ProgressRingPreviewGallery()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Тёмная тема") {
+    ProgressRingPreviewGallery()
+        .preferredColorScheme(.dark)
 }

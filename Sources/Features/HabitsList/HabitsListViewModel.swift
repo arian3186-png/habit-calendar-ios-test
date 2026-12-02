@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// Варианты сортировки списка привычек на главном экране.
 enum HabitSortOrder: String, CaseIterable, Identifiable, Sendable {
@@ -22,10 +23,27 @@ enum HabitFilter: String, CaseIterable, Identifiable, Sendable {
     var title: String { rawValue }
 }
 
+/// Действие отмены для последних быстрых изменений в списке привычек.
+struct HabitUndoAction: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case entryValue(habitID: UUID, dayKey: DayKey, previousValue: Int)
+        case archive(habitID: UUID)
+    }
+
+    let id: UUID
+    let message: String
+    let kind: Kind
+
+    init(id: UUID = UUID(), message: String, kind: Kind) {
+        self.id = id
+        self.message = message
+        self.kind = kind
+    }
+}
+
 /// Модель представления карточки привычки для экрана списка.
 struct HabitCardPresentation: Identifiable, Hashable, Sendable {
     let habit: Habit
-    let theme: HabitThemeToken
     let weekDays: [HabitWeekDayState]
     let streakSummary: HabitStreakSummary
     let monthSummary: HabitMonthSummary
@@ -37,12 +55,20 @@ struct HabitCardPresentation: Identifiable, Hashable, Sendable {
 
     var id: UUID { habit.id }
 
+    var theme: HabitThemeToken {
+        habit.theme
+    }
+
     var isCompletedToday: Bool {
         habit.goalType.isCompleted(value: todayValue)
     }
 
     var palette: HabitPalette {
-        HabitPalette.resolve(theme)
+        HabitPalette.resolve(habit.theme)
+    }
+
+    func palette(for colorScheme: ColorScheme) -> HabitPalette {
+        HabitPalette.resolve(habit.theme, colorScheme: colorScheme)
     }
 }
 
@@ -50,17 +76,31 @@ struct HabitCardPresentation: Identifiable, Hashable, Sendable {
 @Observable
 @MainActor
 final class HabitsListViewModel {
+    private static let maxCounterValue = 9999
+
     let container: AppContainer
 
     private(set) var cards: [HabitCardPresentation] = []
+    private(set) var undoAction: HabitUndoAction?
     var searchText: String = ""
     var sortOrder: HabitSortOrder = .manual
     var filter: HabitFilter = .all
     var isSearchVisible: Bool = false
     var errorMessage: String?
 
+    private var lastLoadedRevision: Int = -1
+    private var lastLoadedDay: DayKey?
+
     init(container: AppContainer) {
         self.container = container
+    }
+
+    /// Доступна ли ручная перестановка карточек перетаскиванием.
+    var canReorderManually: Bool {
+        sortOrder == .manual &&
+        filter == .all &&
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        cards.count > 1
     }
 
     /// Отфильтрованные и отсортированные карточки для отображения в списке.
@@ -88,23 +128,34 @@ final class HabitsListViewModel {
         return sortCards(result)
     }
 
+    /// Перезагружает данные только при изменении ревизии контейнера или смене календарного дня.
+    func syncIfNeeded() {
+        if container.dataRevision != lastLoadedRevision || container.todayDayKey != lastLoadedDay {
+            load()
+        }
+    }
+
     /// Загружает активные привычки и пересчитывает презентационные данные карточек.
     func load() {
         errorMessage = nil
         do {
+            let today = container.todayDayKey
             let habits = try container.repository.fetchHabits(includeArchived: false)
             guard !habits.isEmpty else {
                 cards = []
+                lastLoadedRevision = container.dataRevision
+                lastLoadedDay = today
                 return
             }
 
-            let today = container.todayDayKey
+            let activeHabitIDs = Set(habits.map(\.id))
             let entries = try container.repository.fetchEntries(
                 from: DayKey(year: 1970, month: 1, day: 1),
                 to: today
             )
             var entriesByHabit: [UUID: [DayKey: Int]] = [:]
-            for entry in entries {
+            entriesByHabit.reserveCapacity(activeHabitIDs.count)
+            for entry in entries where activeHabitIDs.contains(entry.habitID) {
                 var habitMap = entriesByHabit[entry.habitID, default: [:]]
                 habitMap[entry.dayKey] = max(habitMap[entry.dayKey] ?? 0, entry.value)
                 entriesByHabit[entry.habitID] = habitMap
@@ -117,6 +168,8 @@ final class HabitsListViewModel {
                     today: today
                 )
             }
+            lastLoadedRevision = container.dataRevision
+            lastLoadedDay = today
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -132,7 +185,12 @@ final class HabitsListViewModel {
 
         errorMessage = nil
         do {
-            let currentValue = try entryValue(habitID: habitID, dayKey: dayKey, card: card)
+            let currentValue = try entryValue(
+                habitID: habitID,
+                dayKey: dayKey,
+                card: card,
+                today: today
+            )
             let nextValue: Int
 
             switch card.habit.goalType {
@@ -140,18 +198,24 @@ final class HabitsListViewModel {
                 nextValue = currentValue > 0 ? 0 : 1
                 try container.repository.upsertEntry(habitID: habitID, dayKey: dayKey, value: nextValue)
                 if nextValue > 0 {
+                    undoAction = nil
                     container.haptics.notifySuccess()
                 } else {
+                    undoAction = HabitUndoAction(
+                        message: "Отметка снята",
+                        kind: .entryValue(habitID: habitID, dayKey: dayKey, previousValue: currentValue)
+                    )
                     container.haptics.impactLight()
                 }
 
             case .counter(let target, _):
                 let safeTarget = max(1, target)
-                nextValue = currentValue >= safeTarget ? 0 : currentValue + 1
+                nextValue = min(Self.maxCounterValue, currentValue + 1)
+                guard nextValue != currentValue else { return }
+
                 try container.repository.upsertEntry(habitID: habitID, dayKey: dayKey, value: nextValue)
-                if nextValue == 0 {
-                    container.haptics.impactLight()
-                } else if nextValue >= safeTarget {
+                undoAction = nil
+                if currentValue < safeTarget && nextValue >= safeTarget {
                     container.haptics.notifySuccess()
                 } else {
                     container.haptics.impactLight()
@@ -173,12 +237,17 @@ final class HabitsListViewModel {
         }
 
         let today = container.todayDayKey
-        let currentValue = card.todayValue
-        let nextValue = max(0, currentValue + delta)
-        guard nextValue != currentValue else { return }
-
         errorMessage = nil
         do {
+            let currentValue = try entryValue(
+                habitID: habitID,
+                dayKey: today,
+                card: card,
+                today: today
+            )
+            let nextValue = min(Self.maxCounterValue, max(0, currentValue + delta))
+            guard nextValue != currentValue else { return }
+
             try container.repository.upsertEntry(
                 habitID: habitID,
                 dayKey: today,
@@ -197,6 +266,187 @@ final class HabitsListViewModel {
             load()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Отмечает привычку выполненной на сегодня (для счётчика устанавливает не ниже цели).
+    func completeToday(habitID: UUID) {
+        guard let card = cards.first(where: { $0.habit.id == habitID }) else { return }
+
+        let today = container.todayDayKey
+        errorMessage = nil
+        do {
+            let currentValue = try entryValue(
+                habitID: habitID,
+                dayKey: today,
+                card: card,
+                today: today
+            )
+            let targetValue: Int
+            switch card.habit.goalType {
+            case .binary:
+                targetValue = 1
+            case .counter(let target, _):
+                targetValue = max(currentValue, max(1, target))
+            }
+
+            guard targetValue != currentValue else { return }
+
+            try container.repository.upsertEntry(
+                habitID: habitID,
+                dayKey: today,
+                value: targetValue
+            )
+            undoAction = nil
+            container.haptics.notifySuccess()
+            container.notifyDataChanged()
+            load()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Сбрасывает отметку за сегодняшний день в 0 и сохраняет возможность отмены.
+    func resetToday(habitID: UUID) {
+        guard let card = cards.first(where: { $0.habit.id == habitID }) else { return }
+
+        let today = container.todayDayKey
+        errorMessage = nil
+        do {
+            let currentValue = try entryValue(
+                habitID: habitID,
+                dayKey: today,
+                card: card,
+                today: today
+            )
+            guard currentValue > 0 else { return }
+
+            try container.repository.upsertEntry(
+                habitID: habitID,
+                dayKey: today,
+                value: 0
+            )
+            undoAction = HabitUndoAction(
+                message: "Отметка за сегодня сброшена",
+                kind: .entryValue(habitID: habitID, dayKey: today, previousValue: currentValue)
+            )
+            container.haptics.impactLight()
+            container.notifyDataChanged()
+            load()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Перемещает привычку в архив, снимает напоминания и позволяет отменить действие.
+    func archiveHabit(habitID: UUID) async {
+        guard let card = cards.first(where: { $0.habit.id == habitID }) else { return }
+
+        var archivedHabit = card.habit
+        archivedHabit.isArchived = true
+
+        errorMessage = nil
+        do {
+            try container.repository.saveHabit(archivedHabit)
+            await container.notifications.removeReminder(for: habitID)
+            undoAction = HabitUndoAction(
+                message: "Привычка «\(card.habit.title)» в архиве",
+                kind: .archive(habitID: habitID)
+            )
+            container.haptics.impactLight()
+            container.notifyDataChanged()
+            load()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Отменяет последнее поддерживаемое действие (снятие отметки, сброс или архивацию).
+    func performUndo() {
+        guard let action = undoAction else { return }
+
+        errorMessage = nil
+        do {
+            switch action.kind {
+            case .entryValue(let habitID, let dayKey, let previousValue):
+                try container.repository.upsertEntry(
+                    habitID: habitID,
+                    dayKey: dayKey,
+                    value: previousValue
+                )
+                undoAction = nil
+                container.haptics.impactLight()
+                container.notifyDataChanged()
+                load()
+
+            case .archive(let habitID):
+                guard var habit = try container.repository.fetchHabit(id: habitID) else {
+                    undoAction = nil
+                    return
+                }
+                habit.isArchived = false
+                try container.repository.saveHabit(habit)
+                let restoredHabit = habit
+                let notifications = container.notifications
+                Task {
+                    await notifications.syncReminder(for: restoredHabit)
+                }
+                undoAction = nil
+                container.haptics.notifySuccess()
+                container.notifyDataChanged()
+                load()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Скрывает текущее предложение отмены.
+    func dismissUndo() {
+        undoAction = nil
+    }
+
+    /// Переставляет привычки вручную и атомарно сохраняет новый порядок.
+    func moveHabits(from source: IndexSet, to destination: Int) {
+        guard canReorderManually else { return }
+
+        var reordered = filteredCards
+        reordered.move(fromOffsets: source, toOffset: destination)
+
+        var updatedHabits: [Habit] = []
+        updatedHabits.reserveCapacity(reordered.count)
+        var updatedCards: [HabitCardPresentation] = []
+        updatedCards.reserveCapacity(reordered.count)
+
+        for (index, card) in reordered.enumerated() {
+            var updatedHabit = card.habit
+            updatedHabit.sortOrder = index
+            updatedHabits.append(updatedHabit)
+            updatedCards.append(
+                HabitCardPresentation(
+                    habit: updatedHabit,
+                    weekDays: card.weekDays,
+                    streakSummary: card.streakSummary,
+                    monthSummary: card.monthSummary,
+                    todayValue: card.todayValue,
+                    isScheduledToday: card.isScheduledToday,
+                    streakText: card.streakText,
+                    summaryText: card.summaryText,
+                    counterProgressText: card.counterProgressText
+                )
+            )
+        }
+
+        errorMessage = nil
+        do {
+            try container.repository.saveHabits(updatedHabits)
+            cards = updatedCards
+            container.notifyDataChanged()
+            lastLoadedRevision = container.dataRevision
+            container.haptics.selectionChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+            load()
         }
     }
 
@@ -258,7 +508,6 @@ final class HabitsListViewModel {
 
         return HabitCardPresentation(
             habit: habit,
-            theme: habit.theme,
             weekDays: weekDays,
             streakSummary: streakSummary,
             monthSummary: monthSummary,
@@ -276,9 +525,11 @@ final class HabitsListViewModel {
     private func entryValue(
         habitID: UUID,
         dayKey: DayKey,
-        card: HabitCardPresentation
+        card: HabitCardPresentation,
+        today: DayKey
     ) throws -> Int {
-        if let weekDay = card.weekDays.first(where: { $0.dayKey == dayKey }) {
+        if lastLoadedDay == today,
+           let weekDay = card.weekDays.first(where: { $0.dayKey == dayKey }) {
             return weekDay.value
         }
         let entries = try container.repository.fetchEntries(from: dayKey, to: dayKey)
@@ -292,8 +543,8 @@ final class HabitsListViewModel {
 
         case .streakDescending:
             return items.sorted { lhs, rhs in
-                if lhs.streakSummary.current != rhs.streakSummary.current {
-                    return lhs.streakSummary.current > rhs.streakSummary.current
+                if lhs.streakSummary.comparableDays != rhs.streakSummary.comparableDays {
+                    return lhs.streakSummary.comparableDays > rhs.streakSummary.comparableDays
                 }
                 return compareManual(lhs, rhs)
             }

@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Карточка привычки в основном списке с 7-дневной лентой отметок и быстрым счётчиком.
 struct HabitCardView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let card: HabitCardPresentation
     let onSelectCard: () -> Void
     let onTapDay: (DayKey) -> Void
@@ -19,30 +21,36 @@ struct HabitCardView: View {
         self.onAdjustTodayCounter = onAdjustTodayCounter
     }
 
+    private var secondaryTextColor: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.65 : 0.48)
+    }
+
     var body: some View {
-        let palette = card.palette
+        let palette = card.palette(for: colorScheme)
 
         VStack(alignment: .leading, spacing: 14) {
-            // Заголовок и текущая серия — отдельная кнопка, чтобы избежать вложенных кнопок в SwiftUI.
+            // Заголовок и текущая серия — отдельная кнопка с borderless-стилем для безопасной работы внутри List.
             Button(action: onSelectCard) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(card.habit.displayTitle)
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .font(.system(.headline, design: .rounded, weight: .semibold))
                         .foregroundStyle(palette.accent)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
 
                     Spacer(minLength: 8)
 
                     Text(card.streakText)
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.black.opacity(0.45))
+                        .font(.system(.caption, design: .rounded, weight: .medium))
+                        .foregroundStyle(secondaryTextColor)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
 
-            // 7-дневная лента с независимыми кнопками для каждого дня.
+            // 7-дневная лента с независимыми borderless-кнопками для каждого дня.
             HStack(spacing: 0) {
                 ForEach(card.weekDays) { day in
                     Button {
@@ -50,12 +58,18 @@ struct HabitCardView: View {
                     } label: {
                         VStack(spacing: 6) {
                             Text(day.weekday.shortTitle)
-                                .font(.system(size: 11, weight: day.isToday ? .semibold : .medium, design: .rounded))
+                                .font(.system(.caption2, design: .rounded, weight: day.isToday ? .semibold : .medium))
                                 .foregroundStyle(
                                     day.isToday
                                         ? palette.accent
-                                        : Color.black.opacity(day.isScheduled ? 0.45 : 0.28)
+                                        : Color.primary.opacity(
+                                            day.isScheduled
+                                                ? (colorScheme == .dark ? 0.65 : 0.46)
+                                                : (colorScheme == .dark ? 0.38 : 0.28)
+                                        )
                                 )
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
 
                             DayCircleView(
                                 label: day.dayNumberText,
@@ -71,7 +85,7 @@ struct HabitCardView: View {
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("\(day.weekday.shortTitle), \(day.dayNumberText)")
                     .accessibilityValue(dayAccessibilityValue(for: day))
@@ -88,19 +102,25 @@ struct HabitCardView: View {
 
             Button(action: onSelectCard) {
                 Text(card.summaryText)
-                    .font(.system(size: 12, weight: .regular, design: .rounded))
-                    .foregroundStyle(Color.black.opacity(0.48))
+                    .font(.system(.caption, design: .rounded))
+                    .foregroundStyle(secondaryTextColor)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(palette.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(palette.accent.opacity(colorScheme == .dark ? 0.16 : 0.0), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .onTapGesture(perform: onSelectCard)
         )
     }
@@ -114,24 +134,29 @@ struct HabitCardView: View {
             } label: {
                 Image(systemName: "minus")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(card.todayValue > 0 ? palette.accent : Color.black.opacity(0.25))
+                    .foregroundStyle(
+                        card.todayValue > 0
+                            ? palette.accent
+                            : Color.primary.opacity(colorScheme == .dark ? 0.30 : 0.25)
+                    )
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .disabled(card.todayValue <= 0)
             .accessibilityLabel("Уменьшить значение на сегодня")
 
             Button(action: onSelectCard) {
                 Text(text)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .font(.system(.caption, design: .rounded, weight: .semibold))
                     .foregroundStyle(palette.accent)
                     .monospacedDigit()
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, 4)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
 
             Button {
                 onAdjustTodayCounter(1)
@@ -142,14 +167,14 @@ struct HabitCardView: View {
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityLabel("Увеличить значение на сегодня")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(
             Capsule()
-                .fill(palette.subCardBackground.opacity(0.9))
+                .fill(palette.subCardBackground.opacity(colorScheme == .dark ? 0.95 : 0.9))
         )
     }
 
@@ -186,7 +211,6 @@ private struct HabitCardPreviewGallery: View {
             let todayValue = entries[today] ?? 0
             return HabitCardPresentation(
                 habit: habit,
-                theme: habit.theme,
                 weekDays: weekDays,
                 streakSummary: streakSummary,
                 monthSummary: monthSummary,
@@ -213,10 +237,16 @@ private struct HabitCardPreviewGallery: View {
             }
             .padding(18)
         }
-        .background(Color(red: 0.985, green: 0.985, blue: 0.99))
+        .background(Color(.systemBackground))
     }
 }
 
-#Preview {
+#Preview("Светлая тема") {
     HabitCardPreviewGallery()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Тёмная тема") {
+    HabitCardPreviewGallery()
+        .preferredColorScheme(.dark)
 }

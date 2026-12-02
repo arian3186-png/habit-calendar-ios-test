@@ -2,9 +2,50 @@ import Foundation
 
 /// Календарный день без привязки к времени суток и смещениям часовых поясов.
 struct DayKey: Hashable, Comparable, Codable, Sendable, Identifiable {
+    private static let utcGregorian: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        return calendar
+    }()
+
+    enum CodingKeys: String, CodingKey {
+        case year
+        case month
+        case day
+    }
+
     let year: Int
     let month: Int
     let day: Int
+
+    init(year: Int, month: Int, day: Int) {
+        self.year = year
+        self.month = month
+        self.day = day
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let year = try container.decode(Int.self, forKey: .year)
+        let month = try container.decode(Int.self, forKey: .month)
+        let day = try container.decode(Int.self, forKey: .day)
+        guard let valid = DayKey.validated(year: year, month: month, day: day) else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Некорректная календарная дата DayKey: \(year)-\(month)-\(day)"
+                )
+            )
+        }
+        self = valid
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(year, forKey: .year)
+        try container.encode(month, forKey: .month)
+        try container.encode(day, forKey: .day)
+    }
 
     var id: Int { compactInt }
 
@@ -41,10 +82,13 @@ struct DayKey: Hashable, Comparable, Codable, Sendable, Identifiable {
         return validated(year: year, month: month, day: day)
     }
 
-    private static func validated(year: Int, month: Int, day: Int) -> DayKey? {
-        guard (1...12).contains(month), (1...31).contains(day) else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+    static func validated(year: Int, month: Int, day: Int) -> DayKey? {
+        guard (1900...9999).contains(year),
+              (1...12).contains(month),
+              (1...31).contains(day) else {
+            return nil
+        }
+        let calendar = Self.utcGregorian
         let components = DateComponents(year: year, month: month, day: day)
         guard let date = calendar.date(from: components) else { return nil }
         let resolved = calendar.dateComponents([.year, .month, .day], from: date)

@@ -7,27 +7,28 @@ protocol HapticsProviding: Sendable {
     @MainActor func selectionChanged()
 }
 
-/// Реализация тактильного отклика на базе генераторов UIKit.
+/// Реализация тактильного отклика на базе переиспользуемых генераторов UIKit.
 @MainActor
 final class UIKitHapticService: HapticsProviding {
+    private lazy var lightImpactGenerator = UIImpactFeedbackGenerator(style: .light)
+    private lazy var notificationGenerator = UINotificationFeedbackGenerator()
+    private lazy var selectionGenerator = UISelectionFeedbackGenerator()
+
     nonisolated init() {}
 
     func impactLight() {
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.prepare()
-        generator.impactOccurred()
+        lightImpactGenerator.prepare()
+        lightImpactGenerator.impactOccurred()
     }
 
     func notifySuccess() {
-        let generator = UINotificationFeedbackGenerator()
-        generator.prepare()
-        generator.notificationOccurred(.success)
+        notificationGenerator.prepare()
+        notificationGenerator.notificationOccurred(.success)
     }
 
     func selectionChanged() {
-        let generator = UISelectionFeedbackGenerator()
-        generator.prepare()
-        generator.selectionChanged()
+        selectionGenerator.prepare()
+        selectionGenerator.selectionChanged()
     }
 }
 

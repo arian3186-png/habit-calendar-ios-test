@@ -49,6 +49,14 @@ struct HabitStreakSummary: Hashable, Sendable {
     let current: Int
     let best: Int
     let unit: StreakUnit
+
+    /// Нормализованное значение текущей серии в днях для корректного сравнения дневных и недельных привычек.
+    var comparableDays: Int {
+        switch unit {
+        case .days: return current
+        case .weeks: return current * 7
+        }
+    }
 }
 
 /// Сводка выполнения привычки за выбранный месяц.

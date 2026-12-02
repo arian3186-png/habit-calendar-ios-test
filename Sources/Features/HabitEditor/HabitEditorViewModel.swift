@@ -68,6 +68,7 @@ final class HabitEditorViewModel {
     var reminderEnabled: Bool
     var reminderTime: Date
     var isArchived: Bool
+    var notificationAuthStatus: NotificationAuthStatus = .notDetermined
     var validationError: String?
     var showNotificationDeniedAlert: Bool = false
     var isSaving: Bool = false
@@ -149,6 +150,15 @@ final class HabitEditorViewModel {
         return hasTitle && hasValidSchedule
     }
 
+    var reminderToggleTitle: String {
+        switch scheduleKind {
+        case .weekdays:
+            return "Напоминание по выбранным дням"
+        case .daily, .weeklyTarget:
+            return "Ежедневное напоминание"
+        }
+    }
+
     /// Предзаполняет поля формы из быстрого шаблона при создании привычки.
     func applyTemplate(_ template: StarterTemplate) {
         guard !isEditing else { return }
@@ -170,12 +180,14 @@ final class HabitEditorViewModel {
         }
 
         let status = await container.notifications.authorizationStatus()
+        notificationAuthStatus = status
         switch status {
         case .authorized:
             reminderEnabled = true
 
         case .notDetermined:
             let granted = await container.notifications.requestAuthorization()
+            notificationAuthStatus = granted ? .authorized : .denied
             if granted {
                 reminderEnabled = true
             } else {
@@ -187,6 +199,33 @@ final class HabitEditorViewModel {
             reminderEnabled = false
             showNotificationDeniedAlert = true
         }
+    }
+
+    /// Актуализирует системный статус уведомлений (например, при возврате из настроек iOS).
+    func refreshNotificationStatus() async {
+        let status = await container.notifications.authorizationStatus()
+        notificationAuthStatus = status
+        if status == .authorized {
+            showNotificationDeniedAlert = false
+        }
+    }
+
+    /// Оставляет только последний введённый эмодзи, отклоняя обычные буквы и цифры.
+    nonisolated static func sanitizeEmojiInput(_ input: String, fallback: String) -> String {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        let emojis = trimmed.filter { character in
+            character.unicodeScalars.contains { scalar in
+                scalar.properties.isEmojiPresentation ||
+                (scalar.properties.isEmoji && scalar.value > 0x238C)
+            }
+        }
+
+        if let lastEmoji = emojis.last {
+            return String(lastEmoji)
+        }
+        return fallback
     }
 
     /// Валидирует поля, сохраняет привычку и синхронизирует локальное напоминание.
@@ -249,7 +288,7 @@ final class HabitEditorViewModel {
         }
     }
 
-    /// Переключает статус архивации привычки и обновляет её напоминания.
+    /// Переключает статус архивации привычки с сохранением текущих правок формы и обновляет её напоминания.
     func toggleArchive() async -> Bool {
         guard case .edit(let existing) = mode, !isSaving else { return false }
 
@@ -258,15 +297,30 @@ final class HabitEditorViewModel {
         validationError = nil
 
         let nextArchived = !isArchived
-        var updatedHabit = existing
-        updatedHabit.isArchived = nextArchived
+        let resolvedTitle = trimmedTitle.isEmpty ? existing.title : trimmedTitle
+        let resolvedSchedule: HabitSchedule =
+            (scheduleKind == .weekdays && selectedWeekdays.isEmpty)
+            ? existing.schedule
+            : buildSchedule()
+
+        let updatedHabit = Habit(
+            id: existing.id,
+            title: resolvedTitle,
+            emoji: emoji.trimmingCharacters(in: .whitespacesAndNewlines),
+            theme: theme,
+            goalType: buildGoalType(),
+            schedule: resolvedSchedule,
+            reminder: buildReminder(),
+            createdAt: existing.createdAt,
+            isArchived: nextArchived,
+            sortOrder: existing.sortOrder
+        )
 
         do {
             try container.repository.saveHabit(updatedHabit)
             isArchived = nextArchived
 
             if nextArchived {
-                await container.notifications.syncReminder(for: updatedHabit)
                 await container.notifications.removeReminder(for: updatedHabit.id)
             } else {
                 await container.notifications.syncReminder(for: updatedHabit)

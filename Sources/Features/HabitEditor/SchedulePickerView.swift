@@ -2,11 +2,18 @@ import SwiftUI
 
 /// Компонент выбора расписания привычки: ежедневно, по дням недели или N раз в неделю.
 struct SchedulePickerView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .footnote) private var weekdayChipSize: CGFloat = 36
+
     @Binding var scheduleKind: EditorScheduleKind
     @Binding var selectedWeekdays: Set<Weekday>
     @Binding var weeklyTarget: Int
     let palette: HabitPalette
     var onSelectionChanged: (() -> Void)? = nil
+
+    private var resolvedWeekdayChipSize: CGFloat {
+        min(42, max(34, weekdayChipSize))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -15,7 +22,7 @@ struct SchedulePickerView: View {
             switch scheduleKind {
             case .daily:
                 Text("Выполнять привычку каждый день")
-                    .font(.system(size: 13, weight: .regular, design: .rounded))
+                    .font(.system(.footnote, design: .rounded))
                     .foregroundStyle(.secondary)
 
             case .weekdays:
@@ -40,10 +47,14 @@ struct SchedulePickerView: View {
                     onSelectionChanged?()
                 } label: {
                     Text(kind.title)
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .font(.system(.footnote, design: .rounded).weight(.semibold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                        .foregroundStyle(isSelected ? .white : .primary.opacity(0.8))
+                        .minimumScaleFactor(0.68)
+                        .foregroundStyle(
+                            isSelected
+                                ? palette.accentContrastForeground
+                                : Color.primary.opacity(colorScheme == .dark ? 0.88 : 0.8)
+                        )
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .padding(.horizontal, 6)
@@ -61,24 +72,41 @@ struct SchedulePickerView: View {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(palette.cardBackground)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(
+                    palette.accent.opacity(colorScheme == .dark ? 0.24 : 0.12),
+                    lineWidth: 1
+                )
+        )
     }
 
     private var weekdaySelector: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
                 ForEach(Weekday.mondayFirstOrder) { weekday in
                     let isSelected = selectedWeekdays.contains(weekday)
                     Button {
                         toggleWeekday(weekday)
                     } label: {
                         Text(weekday.shortTitle)
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
-                            .foregroundStyle(isSelected ? .white : palette.accent)
-                            .frame(width: 36, height: 36)
+                            .font(.system(.footnote, design: .rounded).weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(isSelected ? palette.accentContrastForeground : palette.accent)
+                            .frame(width: resolvedWeekdayChipSize, height: resolvedWeekdayChipSize)
                             .background(
                                 Circle()
                                     .fill(isSelected ? palette.accent : palette.mutedCircle)
                             )
+                            .overlay(
+                                Circle()
+                                    .stroke(
+                                        palette.accent.opacity(isSelected ? 0 : (colorScheme == .dark ? 0.35 : 0.18)),
+                                        lineWidth: 1
+                                    )
+                            )
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .frame(maxWidth: .infinity)
@@ -89,11 +117,11 @@ struct SchedulePickerView: View {
 
             if selectedWeekdays.isEmpty {
                 Text("Выберите хотя бы один день недели")
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .font(.system(.caption, design: .rounded).weight(.medium))
                     .foregroundStyle(.red)
             } else {
                 Text(HabitSchedule.weekdays(selectedWeekdays).summaryTitle)
-                    .font(.system(size: 13, weight: .regular, design: .rounded))
+                    .font(.system(.footnote, design: .rounded))
                     .foregroundStyle(.secondary)
             }
         }
@@ -103,10 +131,10 @@ struct SchedulePickerView: View {
         Stepper(value: $weeklyTarget, in: 1...7) {
             HStack(spacing: 6) {
                 Text("Цель:")
-                    .font(.system(size: 15, weight: .regular, design: .rounded))
+                    .font(.system(.subheadline, design: .rounded))
                     .foregroundStyle(.secondary)
                 Text(HabitSchedule.weeklyTarget(daysPerWeek: weeklyTarget).summaryTitle)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .foregroundStyle(.primary)
             }
         }
@@ -128,6 +156,7 @@ struct SchedulePickerView: View {
 }
 
 private struct SchedulePreviewContainer: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var kind: EditorScheduleKind = .weekdays
     @State private var weekdays: Set<Weekday> = [.monday, .wednesday, .friday]
     @State private var target = 3
@@ -139,7 +168,7 @@ private struct SchedulePreviewContainer: View {
                     scheduleKind: $kind,
                     selectedWeekdays: $weekdays,
                     weeklyTarget: $target,
-                    palette: HabitPalette.resolve(.amber)
+                    palette: HabitPalette.resolve(.amber, colorScheme: colorScheme)
                 )
             }
         }

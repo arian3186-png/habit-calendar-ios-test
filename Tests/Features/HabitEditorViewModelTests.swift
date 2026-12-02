@@ -256,6 +256,101 @@ final class HabitEditorViewModelTests: XCTestCase {
         )
     }
 
+    func testToggleArchivePreservesUnsavedFormEdits() async throws {
+        let context = try makeTestContext()
+        let existing = Habit(
+            title: "Зарядка",
+            emoji: "💪",
+            theme: .amber,
+            goalType: .binary,
+            schedule: .daily,
+            reminder: nil,
+            createdAt: context.referenceDay,
+            isArchived: false,
+            sortOrder: 3
+        )
+        try context.repository.saveHabit(existing)
+
+        let viewModel = HabitEditorViewModel(mode: .edit(existing), container: context.appContainer)
+        viewModel.title = "  Утренняя пробежка  "
+        viewModel.emoji = "🏃"
+        viewModel.theme = .coral
+        viewModel.goalKind = .counter
+        viewModel.counterTarget = 15
+        viewModel.counterUnit = "мин"
+        viewModel.scheduleKind = .weeklyTarget
+        viewModel.weeklyTarget = 4
+
+        let archived = await viewModel.toggleArchive()
+        XCTAssertTrue(archived)
+        XCTAssertTrue(viewModel.isArchived)
+
+        let stored = try XCTUnwrap(try context.repository.fetchHabit(id: existing.id))
+        XCTAssertTrue(stored.isArchived)
+        XCTAssertEqual(stored.title, "Утренняя пробежка")
+        XCTAssertEqual(stored.emoji, "🏃")
+        XCTAssertEqual(stored.theme, .coral)
+        XCTAssertEqual(stored.goalType, .counter(target: 15, unit: "мин"))
+        XCTAssertEqual(stored.schedule, .weeklyTarget(daysPerWeek: 4))
+        XCTAssertEqual(stored.sortOrder, 3)
+
+        // Если поле названия очищено, архивация/восстановление безопасно сохраняет прежнее название.
+        viewModel.title = "   "
+        let unarchived = await viewModel.toggleArchive()
+        XCTAssertTrue(unarchived)
+        XCTAssertFalse(viewModel.isArchived)
+
+        let restored = try XCTUnwrap(try context.repository.fetchHabit(id: existing.id))
+        XCTAssertFalse(restored.isArchived)
+        XCTAssertEqual(restored.title, existing.title)
+    }
+
+    func testReminderToggleTitleMatchesScheduleKind() throws {
+        let context = try makeTestContext()
+        let viewModel = HabitEditorViewModel(mode: .create, container: context.appContainer)
+
+        viewModel.scheduleKind = .daily
+        XCTAssertEqual(viewModel.reminderToggleTitle, "Ежедневное напоминание")
+
+        viewModel.scheduleKind = .weekdays
+        XCTAssertEqual(viewModel.reminderToggleTitle, "Напоминание по выбранным дням")
+
+        viewModel.scheduleKind = .weeklyTarget
+        XCTAssertEqual(viewModel.reminderToggleTitle, "Ежедневное напоминание")
+    }
+
+    func testSanitizeEmojiInputAcceptsEmojiRejectsPlainTextAndAllowsEmpty() {
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("🏃", fallback: "💪"), "🏃")
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("💪🏃", fallback: "💧"), "🏃")
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("abc💧", fallback: "💪"), "💧")
+
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("a", fallback: "💪"), "💪")
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("123", fallback: "💪"), "💪")
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("привет", fallback: "💪"), "💪")
+
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("", fallback: "💪"), "")
+        XCTAssertEqual(HabitEditorViewModel.sanitizeEmojiInput("   ", fallback: "💪"), "")
+    }
+
+    func testRefreshNotificationStatusUpdatesStatusAndClearsDeniedAlertWhenAuthorized() async throws {
+        let context = try makeTestContext()
+        let viewModel = HabitEditorViewModel(mode: .create, container: context.appContainer)
+
+        context.notifications.setAuthStatus(.denied, requestResult: false)
+        await viewModel.toggleReminder(true)
+        XCTAssertEqual(viewModel.notificationAuthStatus, .denied)
+        XCTAssertTrue(viewModel.showNotificationDeniedAlert)
+
+        context.notifications.setAuthStatus(.authorized, requestResult: true)
+        await viewModel.refreshNotificationStatus()
+        XCTAssertEqual(viewModel.notificationAuthStatus, .authorized)
+        XCTAssertFalse(viewModel.showNotificationDeniedAlert)
+
+        context.notifications.setAuthStatus(.notDetermined, requestResult: false)
+        await viewModel.refreshNotificationStatus()
+        XCTAssertEqual(viewModel.notificationAuthStatus, .notDetermined)
+    }
+
     // MARK: - Helpers
 
     private struct TestContext {
@@ -329,64 +424,54 @@ fileprivate final class SpyNotificationService: NotificationScheduling, @uncheck
     private var pendingHabitIDs: Set<UUID> = []
 
     func setAuthStatus(_ status: NotificationAuthStatus, requestResult: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        authStatus = status
-        requestAuthorizationResult = requestResult
+        lock.withLock {
+            authStatus = status
+            requestAuthorizationResult = requestResult
+        }
     }
 
     func requestAuthorizationCountSnapshot() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return requestAuthorizationCount
+        lock.withLock { requestAuthorizationCount }
     }
 
     func syncedHabitsSnapshot() -> [Habit] {
-        lock.lock()
-        defer { lock.unlock() }
-        return syncedHabits
+        lock.withLock { syncedHabits }
     }
 
     func removedHabitIDsSnapshot() -> [UUID] {
-        lock.lock()
-        defer { lock.unlock() }
-        return removedHabitIDs
+        lock.withLock { removedHabitIDs }
     }
 
     func pendingHabitIDsSnapshot() -> Set<UUID> {
-        lock.lock()
-        defer { lock.unlock() }
-        return pendingHabitIDs
+        lock.withLock { pendingHabitIDs }
     }
 
     func authorizationStatus() async -> NotificationAuthStatus {
-        lock.lock()
-        defer { lock.unlock() }
-        return authStatus
+        lock.withLock { authStatus }
     }
 
     func requestAuthorization() async -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        requestAuthorizationCount += 1
-        return requestAuthorizationResult
+        lock.withLock {
+            requestAuthorizationCount += 1
+            return requestAuthorizationResult
+        }
     }
 
     func syncReminder(for habit: Habit) async {
-        lock.lock()
-        defer { lock.unlock() }
-        syncedHabits.append(habit)
-        if !habit.isArchived, let reminder = habit.reminder, reminder.isEnabled {
-            pendingHabitIDs.insert(habit.id)
-        } else {
-            pendingHabitIDs.remove(habit.id)
+        lock.withLock {
+            syncedHabits.append(habit)
+            if !habit.isArchived, let reminder = habit.reminder, reminder.isEnabled {
+                pendingHabitIDs.insert(habit.id)
+            } else {
+                pendingHabitIDs.remove(habit.id)
+            }
         }
     }
 
     func syncAllReminders(for habits: [Habit]) async {
-        lock.lock()
-        pendingHabitIDs.removeAll()
-        lock.unlock()
+        lock.withLock {
+            pendingHabitIDs.removeAll()
+        }
 
         for habit in habits {
             await syncReminder(for: habit)
@@ -394,9 +479,9 @@ fileprivate final class SpyNotificationService: NotificationScheduling, @uncheck
     }
 
     func removeReminder(for habitID: UUID) async {
-        lock.lock()
-        defer { lock.unlock() }
-        removedHabitIDs.append(habitID)
-        pendingHabitIDs.remove(habitID)
+        lock.withLock {
+            removedHabitIDs.append(habitID)
+            pendingHabitIDs.remove(habitID)
+        }
     }
 }

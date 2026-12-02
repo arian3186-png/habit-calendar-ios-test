@@ -25,6 +25,13 @@ struct HabitBackupDocument: FileDocument, Sendable {
     }
 }
 
+/// Предварительные сведения о проверенном файле резервной копии перед подтверждением импорта.
+struct PendingImportPreview: Equatable, Sendable {
+    let data: Data
+    let habitsCount: Int
+    let entriesCount: Int
+}
+
 /// ViewModel экрана настроек, резервного копирования и управления архивом привычек.
 @Observable
 @MainActor
@@ -40,27 +47,66 @@ final class SettingsViewModel {
     var isShowingExporter: Bool = false
     var isShowingImporter: Bool = false
 
+    var pendingImport: PendingImportPreview? {
+        didSet {
+            let shouldShow = pendingImport != nil
+            if isShowingImportConfirmation != shouldShow {
+                isShowingImportConfirmation = shouldShow
+            }
+        }
+    }
+    var isShowingImportConfirmation: Bool = false
+
     var statusAlertTitle: String?
     var statusAlertMessage: String?
+
+    @ObservationIgnored
+    private var lastLoadedRevision: Int = -1
 
     init(container: AppContainer) {
         self.container = container
     }
 
+    /// Выбранный режим оформления интерфейса приложения.
+    var appearanceMode: AppAppearanceMode {
+        get { container.appearanceMode }
+        set {
+            guard container.appearanceMode != newValue else { return }
+            container.appearanceMode = newValue
+            container.haptics.selectionChanged()
+        }
+    }
+
+    /// Версия приложения для отображения в разделе «О приложении».
+    var appVersionText: String {
+        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+            let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return "1.1.0"
+    }
+
     /// Имя файла по умолчанию для экспортируемой резервной копии.
     var defaultExportFilename: String {
-        let formatter = DateFormatter()
-        formatter.calendar = container.calendarEngine.calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = container.calendarEngine.calendar.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        let datePart = formatter.string(from: container.clock.now)
-        return "HabitCalendar-\(datePart)"
+        "HabitCalendar-\(container.calendarEngine.isoDateString(for: container.clock.now))"
     }
 
     /// Загружает статистику привычек, список архива и текущий статус уведомлений.
     func load() async {
         refreshHabitCounts()
+        await refreshNotificationStatus()
+    }
+
+    /// Синхронизирует состояние только при изменении ревизии данных хранилища.
+    func syncIfNeeded() async {
+        guard lastLoadedRevision != container.dataRevision else { return }
+        await load()
+    }
+
+    /// Обновляет статус системного разрешения на уведомления.
+    func refreshNotificationStatus() async {
         notificationStatus = await container.notifications.authorizationStatus()
     }
 
@@ -77,7 +123,7 @@ final class SettingsViewModel {
     func prepareExport() {
         do {
             let data = try container.backupService.exportData(
-                from: container.swiftDataRepository,
+                from: container.backupManager,
                 now: container.clock.now
             )
             exportDocument = HabitBackupDocument(data: data)
@@ -109,29 +155,42 @@ final class SettingsViewModel {
         }
     }
 
+    /// Читает и проверяет файл резервной копии вне главного потока перед подтверждением замены данных.
+    func prepareImport(from url: URL) async {
+        do {
+            let data = try await Self.readSecurityScopedData(from: url)
+            let preview = try container.backupService.previewImport(data)
+            pendingImport = PendingImportPreview(
+                data: data,
+                habitsCount: preview.habitsCount,
+                entriesCount: preview.entriesCount
+            )
+        } catch {
+            pendingImport = nil
+            showAlert(
+                title: "Ошибка импорта",
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    /// Подтверждает и применяет предварительно проверенный импорт резервной копии.
+    func confirmPendingImport() async {
+        guard let pending = pendingImport else { return }
+        pendingImport = nil
+        await performImport(data: pending.data)
+    }
+
+    /// Отменяет ожидающий подтверждения импорт резервной копии.
+    func cancelPendingImport() {
+        pendingImport = nil
+    }
+
     /// Импортирует резервную копию из выбранного JSON-файла, заменяя текущие данные.
     func importBackup(from url: URL) async {
-        let didStartAccessing = url.startAccessingSecurityScopedResource()
-        defer {
-            if didStartAccessing {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
         do {
-            let data = try Data(contentsOf: url)
-            let summary = try container.backupService.importData(
-                data,
-                into: container.swiftDataRepository
-            )
-            await container.syncAllReminders()
-            container.notifyDataChanged()
-            refreshHabitCounts()
-            container.haptics.notifySuccess()
-            showAlert(
-                title: "Импорт завершён",
-                message: "Восстановлено привычек: \(summary.habitsCount), отметок: \(summary.entriesCount)."
-            )
+            let data = try await Self.readSecurityScopedData(from: url)
+            await performImport(data: data)
         } catch {
             showAlert(
                 title: "Ошибка импорта",
@@ -183,7 +242,7 @@ final class SettingsViewModel {
             }
 
             container.notifyDataChanged()
-            await load()
+            refreshHabitCounts()
             container.haptics.notifySuccess()
             showAlert(
                 title: "Шаблоны добавлены",
@@ -200,7 +259,7 @@ final class SettingsViewModel {
     /// Полностью очищает базу привычек, отметок и запланированных напоминаний.
     func resetAllData() async {
         do {
-            try container.swiftDataRepository.clearAll()
+            try container.backupManager.clearAll()
             await container.notifications.syncAllReminders(for: [])
             container.notifyDataChanged()
             refreshHabitCounts()
@@ -267,6 +326,40 @@ final class SettingsViewModel {
 
     // MARK: - Helpers
 
+    private static func readSecurityScopedData(from url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let didStart = url.startAccessingSecurityScopedResource()
+            defer {
+                if didStart {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            return try Data(contentsOf: url)
+        }.value
+    }
+
+    private func performImport(data: Data) async {
+        do {
+            let summary = try container.backupService.importData(
+                data,
+                into: container.backupManager
+            )
+            await container.syncAllReminders()
+            container.notifyDataChanged()
+            refreshHabitCounts()
+            container.haptics.notifySuccess()
+            showAlert(
+                title: "Импорт завершён",
+                message: "Восстановлено привычек: \(summary.habitsCount), отметок: \(summary.entriesCount)."
+            )
+        } catch {
+            showAlert(
+                title: "Ошибка импорта",
+                message: error.localizedDescription
+            )
+        }
+    }
+
     private func refreshHabitCounts() {
         do {
             let allHabits = try container.repository.fetchHabits(includeArchived: true)
@@ -274,6 +367,7 @@ final class SettingsViewModel {
             archivedHabits = archived
             archivedCount = archived.count
             activeCount = allHabits.count - archived.count
+            lastLoadedRevision = container.dataRevision
         } catch {
             showAlert(
                 title: "Ошибка загрузки",
